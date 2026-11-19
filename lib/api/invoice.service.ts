@@ -40,6 +40,10 @@ export const invoiceService = {
     return apiClient.post<{ id: number; bill_No: string }>("/Invoice/Create", payload, opts);
   },
 
+  updateInvoice: async (payload: InvoiceCreatePayload, opts?: ApiRequestOptions): Promise<{ id: number; bill_No: string }> => {
+    return apiClient.post<{ id: number; bill_No: string }>("/Invoice/Update", payload, opts);
+  },
+
   // ==================== Delete Invoice ====================
   // POST /Invoice/Delete - deletes/cancels an invoice
   deleteInvoice: async (payload: InvoiceDeletePayload, opts?: ApiRequestOptions): Promise<void> => {

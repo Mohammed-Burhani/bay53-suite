@@ -8,6 +8,10 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -42,17 +46,19 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { format } from "date-fns";
-import { useInvoiceCreate, useInvoiceById, useTncSearch, useExtraCharges } from "@/lib/hooks/useInvoices";
+import { useInvoiceCreate, useInvoiceById, useInvoiceItemStock, useTncSearch, useExtraCharges } from "@/lib/hooks/useInvoices";
 import { useStockPlaces, useItemSearch, useLedgersByGroup } from "@/lib/hooks/useReports";
 import { LedgerSearchInput } from "@/components/reports/LedgerSearchInput";
 import { QuickAddLedgerDialog } from "@/components/invoice/QuickAddLedgerDialog";
 import { QuickAddItemDialog } from "@/components/invoice/QuickAddItemDialog";
+import { InvoiceBankLedger, InvoiceReferenceButton, InvoiceTransactionButton, RateHistoryButton } from "@/components/invoice/InvoiceLookups";
+import { isBankPayment } from "@/lib/invoices/lookups";
 import { isPurchaseSide } from "@/lib/invoices/quick-add";
 import type { Item, Ledger } from "@/lib/types/reports.types";
 import type { InvoiceDetail, InvoiceCreateExtraCharge, InvoiceCreatePayload } from "@/lib/types/invoice.types";
 import type { Tnc } from "@/lib/types/master.types";
-import { computeCharges, defaultInput, sortCharges, type ChargeInput } from "@/lib/invoices/extra-charges";
-import { getValidationIssues } from "@/lib/invoice-validation";
+import { computeCharges, defaultInput, round2, sortCharges, type ChargeInput } from "@/lib/invoices/extra-charges";
+import { getActiveRules } from "@/lib/invoice-validation";
 import { auth } from "@/lib/auth";
 import {
   Command,
@@ -78,7 +84,12 @@ interface LineItem {
   tempId: string;
   // Core
   item_ID: number;
+  invDetID: number;
+  invCode: number;
   itemName: string;
+  stockItemName?: string;
+  hsnNo?: string | null;
+  lastPurchaseRate?: number;
   sno: number;
   // Quantities & rates
   std_Qty: number;
@@ -149,7 +160,6 @@ interface FooterNoteRow {
 //  HELPERS
 // ═══════════════════════════════════════════════════════════════════
 
-const nowISO = () => new Date().toISOString();
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
 
 // Edit-prefill helpers: coerce unknown API values into form-shaped strings.
@@ -172,7 +182,7 @@ function editDate(v: unknown): string {
 
 function emptyLineItem(tempId: string): LineItem {
   return {
-    tempId, item_ID: 0, itemName: "", sno: 0,
+    tempId, item_ID: 0, invDetID: 0, invCode: 0, itemName: "", sno: 0,
     std_Qty: 1, conv_Qty: 1, conv_Unit: 0, std_Rate: 0, conv_Rate: 0, cost_Rate: 0,
     discount1: 0, discount2: 0, discount3: 0, rateDiscount: 0, amount: 0,
     vatPer: 0, cgstPercent: 0, cgstAmount: 0, sgstPercent: 0, sgstAmount: 0,
@@ -189,7 +199,7 @@ function calcNetAmount(qty: number, rate: number, d1: number, d2: number, d3: nu
   const afterD1 = gross - (gross * d1) / 100;
   const afterD2 = afterD1 - (afterD1 * d2) / 100;
   const afterD3 = afterD2 - (afterD2 * d3) / 100;
-  return Math.round(afterD3 * 100) / 100;
+  return round2(afterD3);
 }
 
 // Recompute a line item's taxable amount + GST split
@@ -197,20 +207,19 @@ function calcNetAmount(qty: number, rate: number, d1: number, d2: number, d3: nu
 function applyAmounts(li: LineItem, interState: boolean): LineItem {
   const net = calcNetAmount(li.std_Qty, li.std_Rate, li.discount1, li.discount2, li.discount3);
   li.amount = net;
-  const gstTotal = Math.round((net * li.vatPer) / 100 * 100) / 100;
   if (interState) {
     li.cgstPercent = 0;
     li.sgstPercent = 0;
     li.igstPercent = li.vatPer;
     li.cgstAmount = 0;
     li.sgstAmount = 0;
-    li.igstAmount = gstTotal;
+    li.igstAmount = round2((net * li.vatPer) / 100);
   } else {
     li.cgstPercent = li.vatPer / 2;
     li.sgstPercent = li.vatPer / 2;
     li.igstPercent = 0;
-    li.cgstAmount = Math.round(gstTotal / 2 * 100) / 100;
-    li.sgstAmount = Math.round(gstTotal / 2 * 100) / 100;
+    li.cgstAmount = round2((net * li.cgstPercent) / 100);
+    li.sgstAmount = li.cgstAmount;
     li.igstAmount = 0;
   }
   // When there's no conversion unit, the backend stores & validates the conversion
@@ -227,6 +236,9 @@ function applyAmounts(li: LineItem, interState: boolean): LineItem {
 // { qty: <line qty>, effect: -1 (out), new0_Against1: false (fresh movement), conversion: 1 }.
 function buildStockSubDetail(li: LineItem, invType: number): ItemSubDetail[] {
   const existing = (li.invoiceItemSubDetail ?? []).filter((sd) => sd.qty > 0);
+  if (existing.length === 1 && li.conv_Unit === 0 && !existing[0].new0_Against1 && !existing[0].refName && !existing[0].subDetIdRef) {
+    return [{ ...existing[0], qty: li.std_Qty }];
+  }
   if (existing.length > 0) {
     return existing; // edit mode — send back the restored entries
   }
@@ -247,8 +259,12 @@ function buildStockSubDetail(li: LineItem, invType: number): ItemSubDetail[] {
 //  ITEM SEARCH COMBOBOX (reused)
 // ═══════════════════════════════════════════════════════════════════
 
+function MobileItemLabel({ children }: { children: React.ReactNode }) {
+  return <span className="mb-1 block truncate text-xs text-muted-foreground md:hidden">{children}</span>;
+}
+
 function ItemSearchCell({
-  value, label, onSelect, onQuickAdd,
+  value, label, onSelect, onQuickAdd, errorId, rowNumber,
 }: {
   value: number;
   /** Name to show when the row was filled from outside the dropdown (edit prefill, quick add). */
@@ -256,6 +272,8 @@ function ItemSearchCell({
   onSelect: (item: Item) => void;
   /** Opens quick add. Receives whatever the user had typed in the search box. */
   onQuickAdd?: (typedName: string) => void;
+  errorId?: string;
+  rowNumber: number;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -271,12 +289,15 @@ function ItemSearchCell({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="outline" role="combobox" aria-expanded={open}
-          className={cn("justify-between font-normal text-left h-9", onQuickAdd ? "w-[184px]" : "w-[220px]")}>
+          aria-label={`Item ${rowNumber}: ${shownName || "Search item"}`}
+          aria-invalid={!!errorId || undefined} aria-describedby={errorId}
+          className={cn("h-11 min-w-0 flex-1 justify-between text-left font-normal md:h-9 md:flex-none",
+            onQuickAdd ? "md:w-[184px]" : "md:w-[220px]")}>
           {shownName ? <span className="truncate">{shownName}</span>
             : <span className="text-muted-foreground">Search item...</span>}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[420px] p-0" align="start">
+      <PopoverContent className="w-[420px] max-w-[var(--radix-popover-content-available-width)] p-0" align="start">
         <Command shouldFilter={false}>
           <CommandInput placeholder="Search by name, HSN, code..." value={search} onValueChange={setSearch} />
           <CommandList>
@@ -322,7 +343,7 @@ function ItemSearchCell({
       </PopoverContent>
     </Popover>
     {onQuickAdd && (
-      <Button type="button" variant="outline" size="icon" className="h-9 w-9 shrink-0"
+      <Button type="button" variant="outline" size="icon" className="size-11 shrink-0 md:size-9"
         title="Quick add item" aria-label="Quick add item" onClick={() => onQuickAdd("")}>
         <Plus className="h-4 w-4" />
       </Button>
@@ -462,12 +483,13 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   const prefilledRef = useRef(false);
   // State mirror of prefilledRef so the render can keep showing the loader
   // until the form fields are actually populated (not just fetched).
-  const [prefilled, setPrefilled] = useState(false);
+  const [prefilledInvoiceCode, setPrefilledInvoiceCode] = useState<number | null>(null);
+  const prefilled = prefilledInvoiceCode === editInvCode;
 
   // Reset prefill flag when editInvCode changes (navigating between invoices)
   useEffect(() => {
     prefilledRef.current = false;
-    setPrefilled(false);
+    setPrefilledInvoiceCode(null);
   }, [editInvCode]);
 
   useEffect(() => {
@@ -490,6 +512,8 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
     setProjectSiteId(Number((d as any).projectSiteId ?? 0));
 
     // Section 2: Party (party name/address auto-fill from the ledger below)
+    setPartyName(ledger?.name ?? editStr(d.partyName));
+    setPartyAddress(ledger?.address ?? "");
     setSelectedLedgerIds(d.ledger_ID ? [d.ledger_ID] : []);
     setSelectedLedgers(
       ledger
@@ -522,9 +546,12 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
     setLineItems(items.map((li, i) => ({
       tempId: `edit_${i}`,
       item_ID: li.item_ID,
+      invDetID: li.invDetID ?? 0,
+      invCode: li.invCode ?? editInvCode,
       itemName: editStr(li.mfrItemName || li.itemDescription),
+      hsnNo: editStr(li.hsnNo),
       sno: li.sno || i + 1,
-      std_Qty: li.std_Qty, conv_Qty: li.conv_Qty, conv_Unit: li.conv_Unit,
+      std_Qty: li.std_Qty, conv_Qty: li.conv_Qty, conv_Unit: li.conv_Unit ?? 0,
       std_Rate: li.std_Rate, conv_Rate: li.conv_Rate, cost_Rate: li.cost_Rate,
       discount1: li.discount1, discount2: li.discount2, discount3: li.discount3,
       rateDiscount: li.rateDiscount,
@@ -575,12 +602,11 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
     setIsRoundOff((rounded.isRoundOff ?? rounded.roundedBill ?? true) !== false);
     setProfit(d.profit ?? 0);
     setProfitPer(Number((d as any).profitPer ?? 0));
-    setRecAmt(Number((d as any).recAmt ?? 0));
     setBillStatus(Number((d as any).billStatus ?? 0));
     setPrecision(Number((d as any).precision ?? 0));
 
     prefilledRef.current = true;
-    setPrefilled(true);
+    setPrefilledInvoiceCode(editInvCode);
   }, [editInvCode, editDetail, allLedgers, loadingLedgers]);
 
   // ── Section 3: References ─────────────────────────────────────
@@ -599,8 +625,11 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   // ── Section 4: Items ─────────────────────────────────────────
   const [lineItems, setLineItems] = useState<LineItem[]>([]);
   const [activeRow, setActiveRow] = useState<string | null>(null);
+  const [detailsRow, setDetailsRow] = useState<string | null>(null);
   const activeLine = lineItems.find((l) => l.tempId === activeRow) ?? lineItems[0];
-
+  const selectedStockPlace = stockPlaces.find((place) => place.sp_ID === spCode);
+  const stock = useInvoiceItemStock(activeLine?.item_ID, activeLine?.stockItemName, selectedStockPlace,
+    !!activeRow && activeLine?.tempId === activeRow);
 
   const addLineItem = useCallback(() => {
     setLineItems((prev) => [...prev, emptyLineItem(`item_${Date.now()}_${prev.length}`)]);
@@ -611,9 +640,14 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   }, []);
 
   const updateLineItem = useCallback((tempId: string, patch: Partial<LineItem>) => {
-    setLineItems((prev) =>
-      prev.map((li) => li.tempId !== tempId ? li : applyAmounts({ ...li, ...patch }, interState))
-    );
+    setLineItems((prev) => prev.map((li) => {
+      if (li.tempId !== tempId) return li;
+      const updated = { ...li, ...patch };
+      const amountsChanged = li.std_Qty !== updated.std_Qty || li.std_Rate !== updated.std_Rate ||
+        li.discount1 !== updated.discount1 || li.discount2 !== updated.discount2 ||
+        li.discount3 !== updated.discount3 || li.vatPer !== updated.vatPer;
+      return amountsChanged ? applyAmounts(updated, interState) : updated;
+    }));
   }, [interState]);
 
   // Switching supply type re-splits GST on every existing line
@@ -630,6 +664,9 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
           ...li,
           item_ID: item.item_ID,
           itemName: item.name,
+          stockItemName: item.name,
+          hsnNo: item.hsnNo,
+          lastPurchaseRate: item.last_PurchaseRate,
           unitName: item.std_Unit,
           std_Rate: item.std_Sell_Rate || 0,
           vatPer: item.vatPer || 0,
@@ -663,7 +700,9 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
   // ── Section 5: Extra Charges ─────────────────────────────────
   // Every master charge is listed; chargeInputs holds only what the user touched.
-  const { data: chargeMasters = [], isLoading: loadingCharges, isError: chargesError } = useExtraCharges();
+  const {
+    data: chargeMasters = [], isLoading: loadingCharges, isError: chargesError, refetch: retryCharges,
+  } = useExtraCharges();
   const sortedMasters = useMemo(() => sortCharges(chargeMasters), [chargeMasters]);
   const [chargeInputs, setChargeInputs] = useState<Record<number, ChargeInput>>({});
   const [chargeFilter, setChargeFilter] = useState("");
@@ -702,7 +741,6 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   const [lrNo, setLrNo] = useState("");
   const [salesLedgerName, setSalesLedgerName] = useState("GST Sales");
   const [salesmanName, setSalesmanName] = useState("");
-  const [recAmt, setRecAmt] = useState(0);
   const [dueDays, setDueDays] = useState(0);
   const [billStatus, setBillStatus] = useState(0);
   const [profit, setProfit] = useState(0);
@@ -718,7 +756,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
   // ── Totals ───────────────────────────────────────────────────
   const totals = useMemo(() => {
-    const itemSubTotal = lineItems.reduce((s, li) => s + li.amount, 0);
+    const itemSubTotal = round2(lineItems.reduce((s, li) => s + li.amount, 0));
     let cgst = 0, sgst = 0, igst = 0;
     lineItems.forEach((li) => { cgst += li.cgstAmount; sgst += li.sgstAmount; igst += li.igstAmount; });
     const charges = computeCharges(
@@ -735,20 +773,62 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   // default; INVOICE_TYPE_VALIDATION_OVERRIDES lets a specific invType disable
   // rules that don't apply to it (e.g. Quotation/Enquiry have no payment yet)
   // or add its own local-only rules.
-  const validationIssues = useMemo(
-    () =>
-      getValidationIssues({
-        invType,
-        selectedLedgerIds,
-        spCode,
-        billNo,
-        recBy,
-        recAmt,
-        lineItems,
-      }),
-    [invType, selectedLedgerIds, spCode, billNo, recBy, recAmt, lineItems]
-  );
-  const isValid = validationIssues.length === 0;
+  const formRef = useRef<HTMLDivElement>(null);
+  const [validationAttempts, setValidationAttempts] = useState(0);
+  const validationContext = { invType, selectedLedgerIds, spCode, billNo, recBy, lineItems };
+  const rules = getActiveRules(invType);
+  const issues: Record<string, string> = Object.fromEntries(rules
+    .filter((rule) => !rule.check(validationContext))
+    .map(({ id, message }) => [id, message]));
+  if (!date) issues.date = "Enter an invoice date";
+  if (chargesError) issues.charges = "Could not load extra charges.";
+  if (!loadingCharges && !chargesError && totals.missingGst.length > 0) {
+    issues.charges = `Configure ${totals.missingGst.join(", ").toUpperCase()} in Extra Charges before saving`;
+  }
+  const errors = validationAttempts > 0 ? issues : {};
+
+  useEffect(() => {
+    if (!validationAttempts) return;
+    const invalidControls = formRef.current?.querySelectorAll<HTMLElement>('[aria-invalid="true"]');
+    const first = Array.from(invalidControls ?? []).find((control) => control.getClientRects().length > 0);
+    first?.focus({ preventScroll: true });
+    first?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [validationAttempts]);
+
+  const draftKey = `${invType}:${editInvCode ?? "new"}`;
+  const draft = JSON.stringify({
+    date, billNo, invoiceNo, spCode, gstType, interState, useInCompany, projectSiteId,
+    selectedLedgerIds, partyName, partyAddress, shipToName, shipToAddress, attenTo, stateCode,
+    refNo, refDate, subject, lineItems, chargeInputs, recBy, dueDays, isRoundOff,
+    transportBy, vehicleNo, lrNo, note, salesLedgerName, salesmanName,
+  });
+  const draftBaseline = useRef<{ key: string; value: string } | null>(null);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const leaveButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (editInvCode && !prefilled) return;
+    if (draftBaseline.current?.key !== draftKey) {
+      draftBaseline.current = { key: draftKey, value: draft };
+    }
+    if (draftBaseline.current.value === draft) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (draftBaseline.current?.value === draft) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [draftKey, draft, editInvCode, prefilled]);
+
+  const leaveForm = (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (draftBaseline.current?.key === draftKey && draftBaseline.current.value !== draft) {
+      leaveButton.current = event.currentTarget;
+      setConfirmLeave(true);
+    } else {
+      router.push(backUrl);
+    }
+  };
 
   // ── Extra charge list helpers ────────────────────────────────
   const appliedRows = useMemo(() => totals.rows.filter((r) => r.enabled && r.amount > 0), [totals.rows]);
@@ -761,9 +841,9 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   }, [totals.rows, chargeFilter, appliedOnly]);
 
   // ── Submit ───────────────────────────────────────────────────
-  const handleSubmit = useCallback(async () => {
-    if (!isValid) {
-      toast.error(validationIssues[0] ?? "Please fix the errors below");
+  const handleSubmit = () => {
+    if (Object.keys(issues).length > 0) {
+      setValidationAttempts((count) => count + 1);
       return;
     }
     const sessionId = auth.getSessionId();
@@ -771,7 +851,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
     // Build item details — only include non-zero sub-details
     const itemDetails = lineItems.map((li, idx) => ({
-      id: 0, sessionId: "", invDetID: 0, invCode: 0, sno: idx + 1,
+      id: 0, sessionId: "", invDetID: li.invDetID, invCode: li.invCode, sno: idx + 1,
       item_ID: li.item_ID, sp_Code: spCode ?? 0,
       mfrItemName: li.mfrItemName, invType,
       std_Qty: li.std_Qty, conv_Qty: li.conv_Qty, conv_Unit: li.conv_Unit,
@@ -833,9 +913,9 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
       salesman: null,
       isSalesAllowed: true,
       refNo,
-      refDate: refDate ? new Date(refDate).toISOString() : nowISO(),
+      refDate: refDate ? new Date(refDate).toISOString() : null,
       orderNo,
-      orderDate: orderDate ? new Date(orderDate).toISOString() : nowISO(),
+      orderDate: orderDate ? new Date(orderDate).toISOString() : null,
       projectSiteId,
       invoiceItemDetail: itemDetails,
       invoiceExtraCharges: ec,
@@ -852,23 +932,17 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
     createMutation.mutate(payload, {
       onSuccess: (data) => {
+        draftBaseline.current = { key: draftKey, value: draft };
         toast.success(
           editInvCode
-            ? `${title} updated! Bill: ${data.bill_No}`
-            : `${title} created! Bill: ${data.bill_No}`
+            ? `${title} updated! Bill: ${data?.bill_No || billNo}`
+            : `${title} created! Bill: ${data?.bill_No || billNo}`
         );
         router.push(backUrl);
       },
       onError: (err) => { toast.error(`Failed: ${err}`); console.error(err); },
     });
-  }, [
-    isValid, validationIssues, invType, spCode, selectedLedgerIds, gstType, invoiceNo, billNo, date, useInCompany,
-    projectSiteId, refNo, refDate, orderNo, orderDate, yourRefNo, yourRefDate, poNumber,
-    otherRefNo, otherRefDate, subject, note, lineItems, tncList, footerNotes,
-    totals, roundOff, shipToName, shipToAddress, partyName, partyAddress, attenTo,
-    recBy, recAmt, dueDays, isMaxVAT, isRoundOff, precision, profit, profitPer, billStatus,
-    stateCode, title, backUrl, router, createMutation, editInvCode,
-  ]);
+  };
 
   // ══════════════════════════════════════════════════════════════
   //  RENDER
@@ -894,11 +968,24 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
     }
   }
 
+  const ledgerId = selectedLedgerIds[0] ?? 0;
+  const ledgerName = selectedLedgers[0]?.name ?? "";
+  const savedInvoice = editInvCode && editDetail?.ledger_ID && editDetail.bill_No && editDetail.date
+    ? {
+        id: editInvCode, invType, ledgerId: editDetail.ledger_ID,
+        billNo: editDetail.bill_No, date: editDetail.date, recBy: editDetail.recBy,
+        voucherId: editDetail.voucherId, voucherLedgers: editDetail.vouchLedgerDetails,
+        partyName: allLedgers.find((ledger) => ledger.ledger_id === editDetail.ledger_ID)?.name || editStr(editDetail.partyName),
+      }
+    : undefined;
+  const bankInvoice = savedInvoice && isBankPayment(recBy) && isBankPayment(savedInvoice.recBy)
+    ? savedInvoice : undefined;
+
   return (
-    <div className="flex flex-col gap-6 p-6">
+    <div ref={formRef} className="flex flex-col gap-6 p-4 sm:p-6">
       {/* Header */}
       <div className="flex items-center gap-4">
-        <Button variant="ghost" size="icon" onClick={() => router.push(backUrl)}>
+        <Button variant="ghost" size="icon" aria-label="Back" onClick={leaveForm} disabled={createMutation.isPending}>
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <div className="flex-1">
@@ -924,11 +1011,13 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
             <CardContent className="space-y-4">
               <div className="grid gap-4 sm:grid-cols-4">
                 <div className="space-y-1.5">
-                  <Label>Date *</Label>
-                  <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="h-9" />
+                  <Label htmlFor="invoice-date">Date *</Label>
+                  <Input id="invoice-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} className="h-9"
+                    aria-invalid={!!errors.date || undefined} aria-describedby={errors.date ? "invoice-date-error" : undefined} />
+                  {errors.date && <p id="invoice-date-error" className="text-sm text-destructive">{errors.date}</p>}
                 </div>
                 <div className="space-y-1.5">
-                  <Label>Bill No. *</Label>
+                  <Label>Bill No.</Label>
                   <Input placeholder="Auto" value={billNo} onChange={(e) => setBillNo(e.target.value)} className="h-9" />
                 </div>
                 <div className="space-y-1.5">
@@ -950,15 +1039,19 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
               </div>
               <div className="grid gap-4 sm:grid-cols-4">
                 <div className="space-y-1.5">
-                  <Label>Stock Place *</Label>
+                  <Label htmlFor="invoice-stock-place">Stock Place{rules.some(({ id }) => id === "stockPlace") && " *"}</Label>
                   <Select value={spCode === null ? "" : spCode.toString()} onValueChange={(v) => setSpCode(Number(v))} disabled={loadingSp}>
-                    <SelectTrigger className="h-9"><SelectValue placeholder="Select" /></SelectTrigger>
+                    <SelectTrigger id="invoice-stock-place" className="h-9"
+                      aria-invalid={!!errors.stockPlace || undefined} aria-describedby={errors.stockPlace ? "invoice-stock-error" : undefined}>
+                      <SelectValue placeholder="Select" />
+                    </SelectTrigger>
                     <SelectContent>
                       {stockPlaces.map((sp) => (
                         <SelectItem key={sp.sp_ID} value={sp.sp_ID.toString()}>{sp.code} - {sp.name}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
+                  {errors.stockPlace && <p id="invoice-stock-error" className="text-sm text-destructive">{errors.stockPlace}</p>}
                 </div>
                 <div className="space-y-1.5">
                   <Label>Project Site ID</Label>
@@ -993,6 +1086,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                 onSelectedLedgersChange={setSelectedLedgers}
                 label="Party (Ledger)" placeholder="Search and select party..."
                 groups={null} multiSelect={false} required
+                error={errors.party}
                 quickAddLabel={supplierSide ? "Quick add supplier" : "Quick add customer"}
                 onQuickAdd={(name) => setQuickLedger({ open: true, name })}
               />
@@ -1026,36 +1120,60 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                   <Input placeholder="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} className="h-9" />
                 </div>
               </div>
+              <div className="grid items-end gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+                <div className="space-y-1.5">
+                  <Label htmlFor="invoice-ref-no">Ref No.</Label>
+                  <div className="flex items-center gap-2">
+                    <Input id="invoice-ref-no" value={refNo} className="h-11" onChange={(e) => {
+                      setRefNo(e.target.value);
+                      if (!e.target.value) setRefDate("");
+                    }} />
+                    <InvoiceReferenceButton ledgerId={ledgerId} partyName={ledgerName} refNo={refNo}
+                      purchaseSide={supplierSide} editId={editInvCode} invType={invType}
+                      onSelect={(number, sourceDate) => {
+                        setRefNo(number);
+                        setRefDate(editDate(sourceDate));
+                      }} />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="invoice-ref-date">Ref Date</Label>
+                  <Input id="invoice-ref-date" type="date" value={refDate} className="h-11" onChange={(e) => setRefDate(e.target.value)} />
+                </div>
+              </div>
             </CardContent>
           </Card>
 
           {/* ─── Section 4: Items ───────────────────────────── */}
           <Card className="py-5">
-            <CardHeader className="flex flex-row items-center justify-between">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
               <CardTitle className="text-base">Items</CardTitle>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button variant="outline" size="sm" onClick={() => setQuickItem({ open: true, name: "", tempId: null })}>
                   <Plus className="h-4 w-4 mr-1" /> Quick Add Item
                 </Button>
-                <Button variant="outline" size="sm" onClick={addLineItem}>
+                <Button variant="outline" size="sm" onClick={addLineItem}
+                  aria-invalid={!!errors.items || undefined} aria-describedby={errors.items ? "invoice-items-error" : undefined}>
                   <Plus className="h-4 w-4 mr-1" /> Add Item
                 </Button>
               </div>
             </CardHeader>
             <CardContent className="p-0">
               {lineItems.length === 0 ? (
-                <div className="py-12 text-center text-sm text-muted-foreground">No items added.</div>
+                <div id="invoice-items-error" className={cn("py-8 text-center text-sm", errors.items ? "text-destructive" : "text-muted-foreground")}>
+                  {errors.items || "No items added."}
+                </div>
               ) : (
                 <>
                 <div className="overflow-x-auto">
-                  <Table className="min-w-[1700px]">
-                    <TableHeader>
+                  <Table role="table" aria-label="Invoice items" className="block md:table md:min-w-[1700px]">
+                    <TableHeader className="hidden md:table-header-group">
                       <TableRow>
                         <TableHead className="w-[44px] ">Sr</TableHead>
                         <TableHead className="w-[260px] ">Particular</TableHead>
                         <TableHead className="w-[80px] text-right">Qty</TableHead>
                         <TableHead className="w-[70px] ">Unit</TableHead>
-                        <TableHead className="w-[100px] text-right">Rate</TableHead>
+                      <TableHead className="w-[180px]">Rate</TableHead>
                         <TableHead className="w-[72px] text-right">D1</TableHead>
                         <TableHead className="w-[72px] text-right">D2</TableHead>
                         <TableHead className="w-[72px] text-right">D3</TableHead>
@@ -1071,46 +1189,75 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                         <TableHead className="w-[44px]" />
                       </TableRow>
                     </TableHeader>
-                    <TableBody>
-                      {lineItems.map((li, idx) => (
-                        <TableRow key={li.tempId} onClick={() => setActiveRow(li.tempId)}
-                          className={cn(activeLine?.tempId === li.tempId && "bg-muted/40")}>
-                          <TableCell className="py-1 text-muted-foreground">{idx + 1}</TableCell>
-                          <TableCell className="py-1">
+                    <TableBody role="rowgroup" className="block md:table-row-group">
+                      {lineItems.map((li, idx) => {
+                        const expanded = detailsRow === li.tempId;
+                        const detailCell = cn("order-1 min-w-0 p-0 md:table-cell md:px-2 md:py-1", !expanded && "hidden");
+                        const itemErrorId = errors.itemPicked && li.item_ID <= 0 ? `item-error-${li.tempId}` : undefined;
+                        const qtyErrorId = errors.itemQty && li.std_Qty <= 0 ? `qty-error-${li.tempId}` : undefined;
+                        return (
+                        <TableRow key={li.tempId} role="row" onClick={() => setActiveRow(li.tempId)}
+                          className={cn("grid grid-cols-3 items-start gap-3 px-4 py-3 md:table-row md:p-0",
+                            activeLine?.tempId === li.tempId && "bg-muted/40")}>
+                          <TableCell className="hidden py-1 text-muted-foreground md:table-cell">{idx + 1}</TableCell>
+                          <TableCell role="cell" className="col-span-3 min-w-0 p-0 md:px-2 md:py-1">
                             <ItemSearchCell value={li.item_ID} label={li.itemName}
+                              rowNumber={idx + 1} errorId={itemErrorId}
                               onSelect={(item) => handleItemSelect(li.tempId, item)}
                               onQuickAdd={(name) => setQuickItem({ open: true, name, tempId: li.tempId })} />
+                            {itemErrorId && <p id={itemErrorId} className="mt-1 whitespace-normal text-xs text-destructive">Select an item.</p>}
                           </TableCell>
-                          <TableCell className="py-1">
+                          <TableCell role="cell" className="col-start-1 row-start-2 min-w-0 p-0 md:px-2 md:py-1">
+                            <MobileItemLabel>Qty{li.unitName ? ` (${li.unitName})` : ""}</MobileItemLabel>
                             <Input type="number" min={0} step="any" value={li.std_Qty || ""}
+                              aria-label={`Quantity for ${li.itemName || `item ${idx + 1}`}`}
+                              aria-invalid={!!qtyErrorId || undefined} aria-describedby={qtyErrorId}
+                              onFocus={() => setActiveRow(li.tempId)}
                               onChange={(e) => updateLineItem(li.tempId, { std_Qty: parseFloat(e.target.value) || 0 })}
-                              className="h-9 w-[72px] text-right" />
+                              className="h-11 px-2 text-right md:h-9 md:w-[72px]" />
+                            {qtyErrorId && <p id={qtyErrorId} className="mt-1 whitespace-normal text-xs text-destructive">Enter a quantity above zero.</p>}
                           </TableCell>
-                          <TableCell className="py-1 text-sm">{li.unitName || "—"}</TableCell>
-                          <TableCell className="py-1">
-                            <Input type="number" min={0} step="any" value={li.std_Rate || ""}
-                              onChange={(e) => updateLineItem(li.tempId, { std_Rate: parseFloat(e.target.value) || 0 })}
-                              className="h-9 w-[92px] text-right" />
+                          <TableCell className="hidden py-1 text-sm md:table-cell">{li.unitName || "—"}</TableCell>
+                          <TableCell role="cell" className="col-start-2 row-start-2 min-w-0 p-0 md:px-2 md:py-1">
+                            <MobileItemLabel>Rate</MobileItemLabel>
+                            <div className="flex items-center gap-2">
+                              <Input type="number" min={0} step="any" value={li.std_Rate || ""}
+                                aria-label={`Rate for ${li.itemName || `item ${idx + 1}`}`}
+                                onChange={(e) => updateLineItem(li.tempId, { std_Rate: parseFloat(e.target.value) || 0 })}
+                                className="h-11 px-2 text-right md:h-9 md:w-[92px]" />
+                              <RateHistoryButton className="hidden md:inline-flex" ledgerId={ledgerId} itemId={li.item_ID} itemName={li.itemName}
+                                partyName={ledgerName} date={date} purchaseSide={supplierSide}
+                                editId={editInvCode} invType={invType} />
+                            </div>
                           </TableCell>
-                          <TableCell className="py-1">
+                          <TableCell role="cell" className={detailCell}>
+                            <MobileItemLabel>Discount 1 %</MobileItemLabel>
                             <Input type="number" min={0} step="any" value={li.discount1 || ""}
+                              aria-label={`Discount 1 percent for item ${idx + 1}`}
                               onChange={(e) => updateLineItem(li.tempId, { discount1: parseFloat(e.target.value) || 0 })}
-                              className="h-9 w-[64px] text-right" />
+                              className="h-11 px-2 text-right md:h-9 md:w-[64px]" />
                           </TableCell>
-                          <TableCell className="py-1">
+                          <TableCell role="cell" className={detailCell}>
+                            <MobileItemLabel>Discount 2 %</MobileItemLabel>
                             <Input type="number" min={0} step="any" value={li.discount2 || ""}
+                              aria-label={`Discount 2 percent for item ${idx + 1}`}
                               onChange={(e) => updateLineItem(li.tempId, { discount2: parseFloat(e.target.value) || 0 })}
-                              className="h-9 w-[64px] text-right" />
+                              className="h-11 px-2 text-right md:h-9 md:w-[64px]" />
                           </TableCell>
-                          <TableCell className="py-1">
+                          <TableCell role="cell" className={detailCell}>
+                            <MobileItemLabel>Discount 3 %</MobileItemLabel>
                             <Input type="number" min={0} step="any" value={li.discount3 || ""}
+                              aria-label={`Discount 3 percent for item ${idx + 1}`}
                               onChange={(e) => updateLineItem(li.tempId, { discount3: parseFloat(e.target.value) || 0 })}
-                              className="h-9 w-[64px] text-right" />
+                              className="h-11 px-2 text-right md:h-9 md:w-[64px]" />
                           </TableCell>
-                          <TableCell className="py-1">
+                          <TableCell role="cell" className={cn(detailCell, "col-span-3")}>
+                            <MobileItemLabel>GST %</MobileItemLabel>
                             <Select value={li.vatPer.toString()}
                               onValueChange={(v) => updateLineItem(li.tempId, { vatPer: Number(v) })}>
-                              <SelectTrigger className="h-9 w-[92px]"><SelectValue /></SelectTrigger>
+                              <SelectTrigger aria-label={`GST rate for item ${idx + 1}`} className="h-11 w-full md:h-9 md:w-[92px]">
+                                <SelectValue />
+                              </SelectTrigger>
                               <SelectContent>
                                 {[0, 5, 12, 18, 28].map((r) => (
                                   <SelectItem key={r} value={r.toString()}>{r}%</SelectItem>
@@ -1118,38 +1265,67 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                               </SelectContent>
                             </Select>
                           </TableCell>
-                          <TableCell className="py-1 text-right font-mono text-sm">{li.amount.toFixed(2)}</TableCell>
-                          <TableCell className="py-1 text-right font-mono text-sm">{li.cgstPercent.toFixed(2)}</TableCell>
-                          <TableCell className="py-1 text-right font-mono text-sm">{li.cgstAmount.toFixed(2)}</TableCell>
-                          <TableCell className="py-1 text-right font-mono text-sm">{li.sgstPercent.toFixed(2)}</TableCell>
-                          <TableCell className="py-1 text-right font-mono text-sm">{li.sgstAmount.toFixed(2)}</TableCell>
-                          <TableCell className="py-1 text-right font-mono text-sm">{li.igstPercent.toFixed(2)}</TableCell>
-                          <TableCell className="py-1 text-right font-mono text-sm">{li.igstAmount.toFixed(2)}</TableCell>
-                          <TableCell className="py-1">
-                            <Input value={li.itemDescription}
+                          <TableCell role="cell" className="col-start-3 row-start-2 min-w-0 p-0 text-right md:px-2 md:py-1">
+                            <MobileItemLabel>Line amount</MobileItemLabel>
+                            <span className="block min-h-11 break-all whitespace-normal pt-3 font-mono font-medium md:min-h-0 md:pt-0 md:font-normal">
+                              <span className="md:hidden">₹</span>{li.amount.toFixed(2)}
+                            </span>
+                          </TableCell>
+                          {[
+                            ["CGST %", li.cgstPercent], ["CGST ₹", li.cgstAmount],
+                            ["SGST %", li.sgstPercent], ["SGST ₹", li.sgstAmount],
+                            ["IGST %", li.igstPercent], ["IGST ₹", li.igstAmount],
+                          ].map(([label, value]) => (
+                            <TableCell key={label} role="cell" className={cn(detailCell, "md:text-right")}>
+                              <MobileItemLabel>{label}</MobileItemLabel>
+                              <span className="font-mono text-sm">{Number(value).toFixed(2)}</span>
+                            </TableCell>
+                          ))}
+                          <TableCell role="cell" className={cn(detailCell, "col-span-3")}>
+                            <MobileItemLabel>Description</MobileItemLabel>
+                            <Input value={li.itemDescription} aria-label={`Description for item ${idx + 1}`}
                               onChange={(e) => updateLineItem(li.tempId, { itemDescription: e.target.value })}
                               className="h-9" />
                           </TableCell>
-                          <TableCell className="py-1">
-                            <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive/70 hover:text-destructive"
+                          <TableCell className="col-span-2 row-start-3 p-0 md:hidden">
+                            <Button type="button" variant="ghost" size="sm" className="h-11"
+                              aria-expanded={expanded} onClick={() => setDetailsRow(expanded ? null : li.tempId)}>
+                              <ChevronDown className={cn(expanded && "rotate-180")} /> {expanded ? "Hide details" : "Tax & discounts"}
+                            </Button>
+                          </TableCell>
+                          <TableCell className="col-start-3 row-start-3 justify-self-end p-0 md:px-2 md:py-1">
+                            <Button variant="ghost" size="icon" className="size-11 text-destructive/70 hover:text-destructive md:size-8"
+                              aria-label={`Remove item ${idx + 1}`}
                               onClick={() => removeLineItem(li.tempId)}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           </TableCell>
                         </TableRow>
-                      ))}
+                        );
+                      })}
                     </TableBody>
                   </Table>
                 </div>
+                {activeLine && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 md:hidden">
+                    <span className="min-w-0 break-words text-sm text-muted-foreground">{activeLine.itemName || "Select an item"}</span>
+                    <RateHistoryButton ledgerId={ledgerId} itemId={activeLine.item_ID} itemName={activeLine.itemName}
+                      partyName={ledgerName} date={date} purchaseSide={supplierSide} editId={editInvCode} invType={invType} />
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t px-4 py-3 text-xs text-muted-foreground">
-                  <span>HSN/SAC - <b className="text-foreground">N/A</b></span>
-                  <span>Current stock - <b className="text-foreground">{activeLine ? activeLine.currentStck.toFixed(2) : "N/A"}</b></span>
-                  <span>Ref Qty - <b className="text-foreground">N/A</b></span>
-                  <span>Ordered stock - <b className="text-foreground">{activeLine ? "0.00" : "N/A"}</b></span>
-                  <span>Blocked stock - <b className="text-foreground">{activeLine ? "0.00" : "N/A"}</b></span>
-                  <span>Last Pur Rate - <b className="text-foreground">{activeLine ? activeLine.cost_Rate.toFixed(2) : "N/A"}</b></span>
-                  <Button type="button" variant="outline" size="sm" className="ml-auto h-7" disabled={!activeLine}
-                    onClick={() => toast.info(`Current stock: ${activeLine?.currentStck.toFixed(2)}`)}>Check Stock</Button>
+                  <span>HSN/SAC - <b className="text-foreground">{activeLine?.hsnNo || "—"}</b></span>
+                  <span aria-live="polite">Current stock - <b className="text-foreground">
+                    {stock.data != null ? stock.data.toFixed(2) : stock.isFetching ? "Checking…" : stock.isError ? "Unavailable" : "—"}
+                  </b></span>
+                  {activeLine?.lastPurchaseRate != null &&
+                    <span>Last Pur Rate - <b className="text-foreground">{activeLine.lastPurchaseRate.toFixed(2)}</b></span>}
+                  <Button type="button" variant="outline" size="sm" className="ml-auto h-11 sm:h-8"
+                    disabled={!activeLine?.item_ID || !selectedStockPlace || stock.isFetching}
+                    onClick={() => {
+                      if (activeLine?.tempId === activeRow) void stock.refetch();
+                      else if (activeLine) setActiveRow(activeLine.tempId);
+                    }}>Check Stock</Button>
                 </div>
                 </>
               )}
@@ -1158,24 +1334,26 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
           {/* ─── Payment ───────────────────────────────────── */}
           <Card className="py-5">
-            <CardHeader><CardTitle className="text-base">Payment</CardTitle></CardHeader>
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <CardTitle className="text-base">Payment</CardTitle>
+              {savedInvoice && <InvoiceTransactionButton invoice={savedInvoice} />}
+            </CardHeader>
             <CardContent>
-              <div className="grid gap-4 sm:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <Label>Rec. By *</Label>
+                  <Label htmlFor="invoice-payment-mode">Rec. By{rules.some(({ id }) => id === "recBy") && " *"}</Label>
                   <Select value={recBy} onValueChange={setRecBy}>
-                    <SelectTrigger className="h-9 w-full"><SelectValue placeholder="Select pay mode" /></SelectTrigger>
+                    <SelectTrigger id="invoice-payment-mode" className="h-9 w-full"
+                      aria-invalid={!!errors.recBy || undefined} aria-describedby={errors.recBy ? "invoice-payment-error" : undefined}>
+                      <SelectValue placeholder="Select pay mode" />
+                    </SelectTrigger>
                     <SelectContent>
                       {(REC_BY_OPTIONS.includes(recBy) || !recBy ? REC_BY_OPTIONS : [recBy, ...REC_BY_OPTIONS]).map((m) => (
                         <SelectItem key={m} value={m}>{m}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Rec. Amt *</Label>
-                  <Input type="number" step="any" value={recAmt}
-                    onChange={(e) => setRecAmt(parseFloat(e.target.value) || 0)} className="h-9" />
+                  {errors.recBy && <p id="invoice-payment-error" className="text-sm text-destructive">{errors.recBy}</p>}
                 </div>
                 <div className="space-y-1.5">
                   <Label>Cr. Days</Label>
@@ -1183,6 +1361,12 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                     onChange={(e) => setDueDays(parseInt(e.target.value) || 0)} className="h-9" />
                 </div>
               </div>
+              {bankInvoice && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <InvoiceBankLedger invoice={bankInvoice} />
+                  <InvoiceTransactionButton invoice={bankInvoice} bankDetails className="border" />
+                </div>
+              )}
               <div className="mt-5 border-t pt-4">
                 <div className="mb-3 text-sm font-medium text-muted-foreground">Other Details</div>
                 <div className="grid gap-4 sm:grid-cols-3">
@@ -1247,7 +1431,11 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                     <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading charges…
                   </div>
                 ) : chargesError ? (
-                  <p className="py-3 text-center text-xs text-destructive">Could not load extra charges.</p>
+                  <div className="flex items-center justify-between gap-2 py-2">
+                    <p role="alert" className="text-xs text-destructive">Could not load extra charges.</p>
+                    <Button type="button" variant="outline" size="sm" aria-invalid={!!errors.charges || undefined}
+                      onClick={() => retryCharges()}>Retry</Button>
+                  </div>
                 ) : visibleCharges.length === 0 ? (
                   <p className="py-3 text-center text-xs text-muted-foreground">
                     {sortedMasters.length === 0
@@ -1300,6 +1488,9 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                     })}
                   </div>
                 )}
+                {errors.charges && !chargesError && (
+                  <p tabIndex={-1} aria-invalid="true" className="text-sm text-destructive">{errors.charges}</p>
+                )}
               </div>
 
               <div className="flex justify-between text-sm">
@@ -1314,31 +1505,48 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                 <span className="font-mono">{totals.roundOff < 0 ? "−" : ""}₹{Math.abs(totals.roundOff).toFixed(2)}</span>
               </div>
               <Separator />
-              <div className="flex justify-between font-semibold">
+              <div className="flex items-center justify-between font-semibold">
                 <span>Grand Total</span>
-                <span className="font-mono text-lg">₹{totals.grandTotal.toFixed(2)}</span>
+                {bankInvoice ? (
+                  <InvoiceTransactionButton invoice={bankInvoice}
+                    amount={`₹${totals.grandTotal.toFixed(2)}`} className="font-mono text-lg" />
+                ) : (
+                  <span className="font-mono text-lg">₹{totals.grandTotal.toFixed(2)}</span>
+                )}
               </div>
             </CardContent>
           </Card>
 
           <Button className="w-full gap-2 h-11 text-base"
-            onClick={handleSubmit} disabled={createMutation.isPending || !isValid}>
+            onClick={handleSubmit} disabled={createMutation.isPending || loadingCharges}>
             {createMutation.isPending ? (
               <><Loader2 className="h-4 w-4 animate-spin" /> {editInvCode ? "Updating..." : "Creating..."}</>
             ) : (
               <><Save className="h-4 w-4" /> {editInvCode ? `Update ${title}` : `Create ${title}`}</>
             )}
           </Button>
-          {!isValid && !createMutation.isPending && validationIssues.length > 0 && (
-            <div className="space-y-0.5 px-1 text-xs text-destructive">
-              {validationIssues.map((issue) => (
-                <p key={issue}>• {issue}</p>
-              ))}
-            </div>
-          )}
-          <Button variant="outline" className="w-full" onClick={() => router.push(backUrl)}>Cancel</Button>
+          <Button variant="outline" className="w-full" onClick={leaveForm} disabled={createMutation.isPending}>Cancel</Button>
         </div>
       </div>
+
+      <AlertDialog open={confirmLeave} onOpenChange={setConfirmLeave}>
+        <AlertDialogContent onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (leaveButton.current?.isConnected) leaveButton.current.focus();
+        }}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+            <AlertDialogDescription>Leaving this invoice will discard edits made since you opened it.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep editing</AlertDialogCancel>
+            <AlertDialogAction onClick={() => {
+              draftBaseline.current = { key: draftKey, value: draft };
+              router.push(backUrl);
+            }}>Discard changes</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <QuickAddLedgerDialog
         open={quickLedger.open}
