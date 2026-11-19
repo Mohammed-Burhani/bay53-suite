@@ -4,12 +4,138 @@
 // All invoice queries/mutations via TanStack React Query
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { endOfMonth, format, startOfMonth } from "date-fns";
 import { invoiceService } from "@/lib/api/invoice.service";
+import { itemService } from "@/lib/api/item.service";
+import { reportsService } from "@/lib/api/reports.service";
 import { auth } from "@/lib/auth";
 import type { InvoiceSearchPayload, InvoiceDetail, InvoiceCreatePayload, InvoiceDeletePayload } from "@/lib/types/invoice.types";
-import type { TncSearchPayload, ExtraChargeSearchPayload, Tnc, ExtraCharge } from "@/lib/types/master.types";
+import type { Tnc, ExtraCharge } from "@/lib/types/master.types";
+import type { StockPlace } from "@/lib/types/reports.types";
 import { recordActivity } from "@/lib/activity-log/recorder";
 import { invoiceDiff, invoiceSnapshot } from "@/lib/activity-log/invoice-changes";
+import {
+  invoiceReferences,
+  linkedInvoiceTransactions,
+  pastInvoiceRates,
+  reportDate,
+  type InvoiceTransactionContext,
+} from "@/lib/invoices/lookups";
+
+function getCurrentMonthRange() {
+  const now = new Date();
+  return {
+    fromDate: format(startOfMonth(now), "dd/MM/yyyy HH:mm:ss"),
+    toDate: format(endOfMonth(now), "dd/MM/yyyy HH:mm:ss"),
+  };
+}
+
+export function usePastInvoiceRates({
+  ledgerId, itemId, purchaseSide, fromDate, toDate, editId, invType,
+}: {
+  ledgerId: number;
+  itemId: number;
+  purchaseSide: boolean;
+  fromDate: string;
+  toDate: string;
+  editId?: number;
+  invType: number;
+}) {
+  const sessionId = auth.getSessionId();
+  return useQuery({
+    queryKey: ["invoice-lookups", sessionId, "rates", ledgerId, itemId, purchaseSide, fromDate, toDate, editId, invType],
+    enabled: !!sessionId && ledgerId > 0 && itemId > 0 && !!fromDate && fromDate <= toDate,
+    queryFn: async ({ signal }) => {
+      if (!sessionId) throw new Error("No session");
+      const rows = await reportsService.getItemRegister({
+        sessionId, itemId, fromDate: reportDate(fromDate), toDate: reportDate(toDate, true),
+        isOpeningStock: false, onWeigth: false, batchCode: "",
+      }, { signal });
+      return pastInvoiceRates(rows, ledgerId, purchaseSide, editId, invType);
+    },
+  });
+}
+
+export function useInvoiceReferences({
+  ledgerId, sourceType, purchaseSide, billNo, editId, invType,
+}: {
+  ledgerId: number;
+  sourceType: number;
+  purchaseSide: boolean;
+  billNo: string;
+  editId?: number;
+  invType: number;
+}) {
+  const sessionId = auth.getSessionId();
+  const { fromDate, toDate } = getCurrentMonthRange();
+
+  return useQuery({
+    queryKey: ["invoice-lookups", sessionId, "references", ledgerId, sourceType, purchaseSide, billNo, editId, invType, fromDate, toDate],
+    enabled: !!sessionId && ledgerId > 0,
+    queryFn: async ({ signal }) => {
+      if (!sessionId) throw new Error("No session");
+      const { list } = await invoiceService.searchInvoices({
+        sessionId, invType: sourceType, bill_No: billNo || null,
+        fromDate, toDate, invoiceNo: null, spIds: [0],
+        pageSize: 0, pageNumber: 0,
+      }, { signal });
+      return invoiceReferences(list, ledgerId, sourceType, purchaseSide, billNo, editId, invType);
+    },
+  });
+}
+
+export function useInvoiceTransactions(invoice: InvoiceTransactionContext, enabled: boolean) {
+  const sessionId = auth.getSessionId();
+  const { id, invType, ledgerId, billNo, date, voucherId } = invoice;
+  const { fromDate, toDate } = getCurrentMonthRange();
+  return useQuery({
+    queryKey: ["invoice-lookups", sessionId, "transactions", id, invType, ledgerId, billNo, date, voucherId, fromDate, toDate],
+    enabled: !!sessionId && enabled && id > 0 && ledgerId > 0 && !!billNo && !!date,
+    staleTime: 30_000,
+    queryFn: async ({ signal }) => {
+      if (!sessionId) throw new Error("No session");
+      const { list } = await reportsService.getLedgerRegister({
+        sessionId, ledgerId, fromDate, toDate,
+        runningBalance: false, openingBalance: false, billDetails: true, bankDetails: true,
+      }, { signal });
+      return linkedInvoiceTransactions(list, invoice);
+    },
+  });
+}
+
+export function useInvoiceItemStock(
+  itemId: number | undefined,
+  itemName: string | undefined,
+  stockPlace: StockPlace | undefined,
+  enabled: boolean,
+) {
+  const sessionId = auth.getSessionId();
+  return useQuery({
+    queryKey: ["invoice-lookups", sessionId, "stock", itemId, itemName, stockPlace?.sp_ID, stockPlace?.code],
+    enabled: !!sessionId && enabled && !!itemId && !!stockPlace,
+    staleTime: 30_000,
+    queryFn: async ({ signal }) => {
+      if (!sessionId || !itemId || !stockPlace) throw new Error("Select an item and stock place");
+      // Older invoices can store a custom line description instead of the item master name.
+      const name = itemName ?? (await itemService.getById({ id: itemId, sessionId }, { signal })).name;
+      if (typeof name !== "string" || !name.trim()) return null;
+      const rows = await reportsService.getCurrentStock({
+        sessionId, name, spId: stockPlace.sp_ID,
+        itemCode: null, size: null, material: null, quality: null, brand: null,
+      }, { signal });
+      const row = rows.find(({ itemid }) => Number(itemid) === itemId);
+      if (!row) return null;
+
+      const placeKeys = [stockPlace.code, stockPlace.name].map((value) => value.trim().toLowerCase());
+      const placeColumn = Object.keys(row).find((key) => placeKeys.includes(key.trim().toLowerCase()));
+      // In this report spId 0 returns all places, so use the named location column.
+      const value = placeColumn ? row[placeColumn] : stockPlace.sp_ID !== 0 ? row.total : null;
+      if (value == null || String(value).trim() === "") return null;
+      const stock = Number(value);
+      return Number.isFinite(stock) ? stock : null;
+    },
+  });
+}
 
 // Search invoices with mutation (for on-demand filtering)
 export function useInvoiceSearch() {
@@ -64,8 +190,7 @@ export function useInvoiceById(
 }
 
 // ==================== Invoice Create Mutation ====================
-// Hook for creating a new invoice via POST /Invoice/Create. An edit re-posts to the same
-// endpoint with the existing id. Create and the list refresh after it are logged as one activity.
+// Create and update share the same payload and activity logging.
 export function useInvoiceCreate() {
   const sessionId = auth.getSessionId();
   const queryClient = useQueryClient();
@@ -93,7 +218,9 @@ export function useInvoiceCreate() {
           changes: editing ? invoiceDiff(before, full) : invoiceSnapshot(full),
         },
         // The list refreshes through the invalidation in onSuccess, so no separate search call here.
-        (trace) => invoiceService.createInvoice(full, { trace }),
+        (trace) => editing
+          ? invoiceService.updateInvoice(full, { trace })
+          : invoiceService.createInvoice(full, { trace }),
         (result) => {
           const billNo = result?.bill_No || payload.bill_No || null;
           return {
@@ -104,9 +231,12 @@ export function useInvoiceCreate() {
         }
       );
     },
-    onSuccess: () => {
-      // Invalidate invoice lists so they refetch
+    onSuccess: (_, payload) => {
       queryClient.invalidateQueries({ queryKey: ["invoices"] });
+      queryClient.invalidateQueries({ queryKey: ["invoice-lookups", sessionId] });
+      if (payload.id > 0) {
+        queryClient.invalidateQueries({ queryKey: ["invoice-detail", sessionId, payload.id, payload.inv_Type] });
+      }
     },
   });
 }
@@ -143,6 +273,7 @@ export function useInvoiceDelete() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["invoices"] });
+      queryClient.invalidateQueries({ queryKey: ["invoice-lookups", sessionId] });
     },
   });
 }
