@@ -1,7 +1,7 @@
 // ==================== Reports Service ====================
 // All report-related API calls
 
-import { apiClient } from "./client";
+import { apiClient, type ApiRequestOptions } from "./client";
 import type {
   Ledger,
   LedgerSearchPayload,
@@ -47,11 +47,11 @@ export const reportsService = {
   getLedgerOutstandingSummary: (payload: LedgerOutstandingSummaryPayload) =>
     apiClient.post<LedgerOutstandingSummaryItem[]>("/Report/LedgerOutstandingSummary", payload),
 
-  getItemRegister: (payload: ItemRegisterPayload) =>
-    apiClient.post<ItemRegisterItem[]>("/Report/ItemRegister", payload),
+  getItemRegister: (payload: ItemRegisterPayload, options?: ApiRequestOptions) =>
+    apiClient.post<ItemRegisterItem[]>("/Report/ItemRegister", payload, options),
 
-  getLedgerRegister: (payload: LedgerRegisterPayload) =>
-    apiClient.post<{ list: LedgerRegisterItem[] }>("/Report/LedgerRegister", payload),
+  getLedgerRegister: (payload: LedgerRegisterPayload, options?: ApiRequestOptions) =>
+    apiClient.post<{ list: LedgerRegisterItem[] }>("/Report/LedgerRegister", payload, options),
 
   // Current Stock APIs
   searchStockPlaces: async (payload: StockPlaceSearchPayload): Promise<StockPlace[]> => {
@@ -64,8 +64,8 @@ export const reportsService = {
     return Array.isArray(response) ? response : (response.list || []);
   },
 
-  getCurrentStock: (payload: CurrentStockPayload) =>
-    apiClient.post<CurrentStockItem[]>("/Report/CurrentStock", payload),
+  getCurrentStock: (payload: CurrentStockPayload, options?: ApiRequestOptions) =>
+    apiClient.post<CurrentStockItem[]>("/Report/CurrentStock", payload, options),
 
   // Inventory Report API
   getInventoryReport: (payload: InventoryReportPayload) =>

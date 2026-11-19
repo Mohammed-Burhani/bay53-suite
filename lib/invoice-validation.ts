@@ -2,8 +2,8 @@
 // One rule set shared by every invoice create/edit form (InvoiceCreateForm).
 // GLOBAL_RULES apply to all invoice types by default. A type can override
 // that default in INVOICE_TYPE_VALIDATION_OVERRIDES by disabling specific
-// global rule ids (e.g. a Quotation has no payment yet, so "recBy"/"recAmt"
-// don't apply) and/or appending its own extra rules local to that type.
+// global rule ids (e.g. a Quotation has no payment mode yet) and/or appending
+// its own extra rules local to that type.
 
 export interface InvoiceValidationContext {
   invType: number;
@@ -11,7 +11,6 @@ export interface InvoiceValidationContext {
   spCode: number | null;
   billNo: string;
   recBy: string;
-  recAmt: number;
   lineItems: { item_ID: number; std_Qty: number }[];
 }
 
@@ -25,7 +24,6 @@ export const GLOBAL_RULES: InvoiceValidationRule[] = [
   { id: "party", message: "Select a party", check: (c) => c.selectedLedgerIds.length > 0 },
   { id: "stockPlace", message: "Select a stock place", check: (c) => c.spCode !== null },
   { id: "recBy", message: "Rec By is required", check: (c) => c.recBy.trim().length > 0 },
-  { id: "recAmt", message: "Rec Amount is required", check: (c) => c.recAmt > 0 },
   { id: "items", message: "Add at least one item", check: (c) => c.lineItems.length > 0 },
   {
     id: "itemPicked",
@@ -46,11 +44,11 @@ interface TypeOverride {
 
 // invType id -> local override. Types not listed here use GLOBAL_RULES unchanged.
 export const INVOICE_TYPE_VALIDATION_OVERRIDES: Record<number, TypeOverride> = {
-  4: { disable: ["recBy", "recAmt"] }, // Sales Quotation — no payment recorded yet
-  5: { disable: ["recBy", "recAmt"] }, // Sales Order — no payment recorded yet
-  6: { disable: ["recBy", "recAmt"] }, // Performa Invoice — no payment recorded yet
-  8: { disable: ["recBy", "recAmt"] }, // Purchase Order — no payment recorded yet
-  23: { disable: ["recBy", "recAmt", "stockPlace"] }, // Sales Enquiry — pre-stock, pre-payment
+  4: { disable: ["recBy"] }, // Sales Quotation
+  5: { disable: ["recBy"] }, // Sales Order
+  6: { disable: ["recBy"] }, // Proforma Invoice
+  8: { disable: ["recBy"] }, // Purchase Order
+  23: { disable: ["recBy", "stockPlace"] }, // Sales Enquiry
 };
 
 export function getActiveRules(invType: number): InvoiceValidationRule[] {

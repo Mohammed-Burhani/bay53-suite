@@ -1,6 +1,6 @@
 // ==================== Item Service ====================
 
-import { apiClient } from "./client";
+import { apiClient, type ApiRequestOptions } from "./client";
 import type {
   ItemSavePayload,
   ItemGetByIdPayload,
@@ -18,6 +18,6 @@ export const itemService = {
     apiClient.post<unknown>("/Item/Delete", payload),
 
   // The response shape is undocumented, so it is normalised in lib/items/item-form.ts.
-  getById: (payload: ItemGetByIdPayload) =>
-    apiClient.post<Record<string, unknown>>("/Item/GetById", payload),
+  getById: (payload: ItemGetByIdPayload, options?: ApiRequestOptions) =>
+    apiClient.post<Record<string, unknown>>("/Item/GetById", payload, options),
 };
