@@ -12,21 +12,15 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
+  Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
+} from "@/components/ui/dialog";
+import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Collapsible,
@@ -259,12 +253,22 @@ function buildStockSubDetail(li: LineItem, invType: number): ItemSubDetail[] {
 //  ITEM SEARCH COMBOBOX (reused)
 // ═══════════════════════════════════════════════════════════════════
 
-function MobileItemLabel({ children }: { children: React.ReactNode }) {
-  return <span className="mb-1 block truncate text-xs text-muted-foreground md:hidden">{children}</span>;
+function InvoiceDisclosure({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <details className="group/disclosure min-w-0">
+      <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <ChevronDown className="size-4 shrink-0 transition-transform group-open/disclosure:rotate-180" />
+        {label}
+      </summary>
+      <div className="border-t px-3 py-4">{children}</div>
+    </details>
+  );
 }
 
+const itemRowColumns = "md:grid-cols-[minmax(0,2.3fr)_minmax(4.5rem,0.65fr)_minmax(5rem,0.8fr)_minmax(6rem,0.85fr)_auto]";
+
 function ItemSearchCell({
-  value, label, onSelect, onQuickAdd, errorId, rowNumber,
+  value, label, onSelect, onQuickAdd, errorId, rowNumber, autoOpen = false,
 }: {
   value: number;
   /** Name to show when the row was filled from outside the dropdown (edit prefill, quick add). */
@@ -274,8 +278,9 @@ function ItemSearchCell({
   onQuickAdd?: (typedName: string) => void;
   errorId?: string;
   rowNumber: number;
+  autoOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(autoOpen);
   const [search, setSearch] = useState("");
   const [selectedItem, setSelectedItem] = useState<Item | null>(null);
   // Debounced server-side search — fires /Item/Search with `name` = typed characters
@@ -291,8 +296,7 @@ function ItemSearchCell({
         <Button variant="outline" role="combobox" aria-expanded={open}
           aria-label={`Item ${rowNumber}: ${shownName || "Search item"}`}
           aria-invalid={!!errorId || undefined} aria-describedby={errorId}
-          className={cn("h-11 min-w-0 flex-1 justify-between text-left font-normal md:h-9 md:flex-none",
-            onQuickAdd ? "md:w-[184px]" : "md:w-[220px]")}>
+          className="h-11 min-w-0 flex-1 justify-between text-left font-normal md:h-9">
           {shownName ? <span className="truncate">{shownName}</span>
             : <span className="text-muted-foreground">Search item...</span>}
         </Button>
@@ -626,14 +630,18 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   const [lineItems, setLineItems] = useState<LineItem[]>([]);
   const [activeRow, setActiveRow] = useState<string | null>(null);
   const [detailsRow, setDetailsRow] = useState<string | null>(null);
+  const [newItemRow, setNewItemRow] = useState<string | null>(null);
   const activeLine = lineItems.find((l) => l.tempId === activeRow) ?? lineItems[0];
   const selectedStockPlace = stockPlaces.find((place) => place.sp_ID === spCode);
   const stock = useInvoiceItemStock(activeLine?.item_ID, activeLine?.stockItemName, selectedStockPlace,
     !!activeRow && activeLine?.tempId === activeRow);
 
   const addLineItem = useCallback(() => {
-    setLineItems((prev) => [...prev, emptyLineItem(`item_${Date.now()}_${prev.length}`)]);
-  }, []);
+    const tempId = `item_${Date.now()}_${lineItems.length}`;
+    setLineItems((prev) => [...prev, emptyLineItem(tempId)]);
+    setActiveRow(tempId);
+    setNewItemRow(tempId);
+  }, [lineItems.length]);
 
   const removeLineItem = useCallback((tempId: string) => {
     setLineItems((prev) => prev.filter((li) => li.tempId !== tempId));
@@ -706,7 +714,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   const sortedMasters = useMemo(() => sortCharges(chargeMasters), [chargeMasters]);
   const [chargeInputs, setChargeInputs] = useState<Record<number, ChargeInput>>({});
   const [chargeFilter, setChargeFilter] = useState("");
-  const [appliedOnly, setAppliedOnly] = useState(true);
+  const [appliedOnly, setAppliedOnly] = useState(false);
 
   const updateCharge = useCallback((id: number, patch: Partial<ChargeInput>) => {
     const master = chargeMasters.find((m) => m.extraCharges_ID === id);
@@ -750,7 +758,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   const [precision, setPrecision] = useState(0);
 
   // Collapsible state for advanced sections
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [setupSection, setSetupSection] = useState<"options" | "shipping" | "references" | null>(null);
   const [showTnc, setShowTnc] = useState(false);
   const [showFooter, setShowFooter] = useState(false);
 
@@ -982,66 +990,51 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
     ? savedInvoice : undefined;
 
   return (
-    <div ref={formRef} className="flex flex-col gap-6 p-4 sm:p-6">
+    <div ref={formRef} className="mx-auto flex w-full max-w-[1680px] flex-col gap-4 p-4 sm:p-6">
       {/* Header */}
-      <div className="flex items-center gap-4">
-        <Button variant="ghost" size="icon" aria-label="Back" onClick={leaveForm} disabled={createMutation.isPending}>
+      <div className="flex items-center gap-3">
+        <Button variant="outline" size="icon" className="shrink-0" aria-label="Back" onClick={leaveForm} disabled={createMutation.isPending}>
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <div className="flex-1">
           <h1 className="text-2xl font-bold tracking-tight">
             {editInvCode ? `Edit ${title}` : title}
           </h1>
-          <p className="text-sm text-muted-foreground">
-            {editInvCode ? `Edit ${title.toLowerCase()}` : `Create a new ${title.toLowerCase()}`}
-          </p>
+          {editInvCode && billNo && <p className="text-sm text-muted-foreground">{billNo}</p>}
         </div>
-        {lineItems.length > 0 && (
-          <Badge variant="secondary">{lineItems.length} item{lineItems.length > 1 ? "s" : ""}</Badge>
-        )}
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
+      <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_340px] xl:items-start">
         {/* ═══ LEFT COLUMN ════════════════════════════════════════ */}
-        <div className="min-w-0 space-y-6">
+        <div className="min-w-0 space-y-4">
 
-          {/* ─── Section 1: Basic Info ──────────────────────── */}
-          <Card className="py-5">
-            <CardHeader><CardTitle className="text-base">Basic Info</CardTitle></CardHeader>
+          <Card className="gap-4 py-4">
+            <CardHeader><CardTitle className="text-base">Invoice details</CardTitle></CardHeader>
             <CardContent className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-4">
-                <div className="space-y-1.5">
+              <div className="grid grid-cols-2 items-start gap-3 lg:grid-cols-[minmax(0,1.65fr)_minmax(9rem,0.85fr)_minmax(8rem,0.9fr)_minmax(10rem,1.1fr)]">
+                <div className="col-span-2 min-w-0 lg:col-span-1">
+                  <LedgerSearchInput
+                    selectedLedgerIds={selectedLedgerIds}
+                    onLedgerIdsChange={setSelectedLedgerIds}
+                    selectedLedgers={selectedLedgers}
+                    onSelectedLedgersChange={setSelectedLedgers}
+                    label="Party (Ledger)" placeholder="Search and select party..."
+                    groups={null} multiSelect={false} required
+                    error={errors.party}
+                    quickAddLabel={supplierSide ? "Quick add supplier" : "Quick add customer"}
+                    onQuickAdd={(name) => setQuickLedger({ open: true, name })}
+                  />
+                </div>
+                <div className="min-w-0 space-y-1.5">
                   <Label htmlFor="invoice-date">Date *</Label>
-                  <Input id="invoice-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} className="h-9"
+                  <Input id="invoice-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} className="h-9 px-2"
                     aria-invalid={!!errors.date || undefined} aria-describedby={errors.date ? "invoice-date-error" : undefined} />
                   {errors.date && <p id="invoice-date-error" className="text-sm text-destructive">{errors.date}</p>}
                 </div>
                 <div className="space-y-1.5">
-                  <Label>Bill No.</Label>
-                  <Input placeholder="Auto" value={billNo} onChange={(e) => setBillNo(e.target.value)} className="h-9" />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Invoice No. (0=auto)</Label>
-                  <Input type="number" min={0} value={invoiceNo} onChange={(e) => setInvoiceNo(parseInt(e.target.value) || 0)} className="h-9" />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>GST Type</Label>
-                  <Select value={gstType.toString()} onValueChange={(v) => setGstType(Number(v))}>
-                    <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="0">Regular</SelectItem>
-                      <SelectItem value="1">Composition</SelectItem>
-                      <SelectItem value="2">Unregistered</SelectItem>
-                      <SelectItem value="3">SEZ</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              <div className="grid gap-4 sm:grid-cols-4">
-                <div className="space-y-1.5">
                   <Label htmlFor="invoice-stock-place">Stock Place{rules.some(({ id }) => id === "stockPlace") && " *"}</Label>
                   <Select value={spCode === null ? "" : spCode.toString()} onValueChange={(v) => setSpCode(Number(v))} disabled={loadingSp}>
-                    <SelectTrigger id="invoice-stock-place" className="h-9"
+                    <SelectTrigger id="invoice-stock-place" className="h-9 w-full"
                       aria-invalid={!!errors.stockPlace || undefined} aria-describedby={errors.stockPlace ? "invoice-stock-error" : undefined}>
                       <SelectValue placeholder="Select" />
                     </SelectTrigger>
@@ -1053,283 +1046,283 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                   </Select>
                   {errors.stockPlace && <p id="invoice-stock-error" className="text-sm text-destructive">{errors.stockPlace}</p>}
                 </div>
-                <div className="space-y-1.5">
-                  <Label>Project Site ID</Label>
-                  <Input type="number" min={0} value={projectSiteId} onChange={(e) => setProjectSiteId(parseInt(e.target.value) || 0)} className="h-9" />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Supply Type</Label>
+                <div className="col-span-2 min-w-0 space-y-1.5 lg:col-span-1">
+                  <Label htmlFor="invoice-supply-type">Supply Type</Label>
                   <Select value={interState ? "inter" : "intra"} onValueChange={(v) => changeSupplyType(v === "inter")}>
-                    <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                    <SelectTrigger id="invoice-supply-type" className="h-9 w-full">
+                      <SelectValue>{interState ? "Inter-state" : "Intra-state"}</SelectValue>
+                    </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="intra">Intra-state (CGST + SGST)</SelectItem>
                       <SelectItem value="inter">Inter-state (IGST)</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="flex items-end space-x-2 pb-1.5">
-                  <Checkbox id="useInCompany" checked={useInCompany} onCheckedChange={(v) => setUseInCompany(v === true)} />
-                  <Label htmlFor="useInCompany" className="cursor-pointer">Use In Company</Label>
-                </div>
               </div>
-            </CardContent>
-          </Card>
-
-          {/* ─── Section 2: Party ───────────────────────────── */}
-          <Card className="py-5">
-            <CardHeader><CardTitle className="text-base">Party</CardTitle></CardHeader>
-            <CardContent className="space-y-4">
-              <LedgerSearchInput
-                selectedLedgerIds={selectedLedgerIds}
-                onLedgerIdsChange={setSelectedLedgerIds}
-                selectedLedgers={selectedLedgers}
-                onSelectedLedgersChange={setSelectedLedgers}
-                label="Party (Ledger)" placeholder="Search and select party..."
-                groups={null} multiSelect={false} required
-                error={errors.party}
-                quickAddLabel={supplierSide ? "Quick add supplier" : "Quick add customer"}
-                onQuickAdd={(name) => setQuickLedger({ open: true, name })}
-              />
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div className="space-y-1.5">
-                  <Label>Party Name</Label>
-                  <Input value={partyName} onChange={(e) => setPartyName(e.target.value)} className="h-9" />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Ship To</Label>
-                  <Input placeholder="Name" value={shipToName} onChange={(e) => setShipToName(e.target.value)} className="h-9" />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Attention To</Label>
-                  <Input placeholder="Attention" value={attenTo} onChange={(e) => setAttenTo(e.target.value)} className="h-9" />
-                </div>
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label>Party Address</Label>
-                  <Input value={partyAddress} onChange={(e) => setPartyAddress(e.target.value)} className="h-9" />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>State Code</Label>
-                  <Input type="number" min={0} value={stateCode} onChange={(e) => setStateCode(parseInt(e.target.value) || 0)} className="h-9" />
-                </div>
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label>Ship To Address</Label>
-                  <Input placeholder="Address" value={shipToAddress} onChange={(e) => setShipToAddress(e.target.value)} className="h-9" />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Subject</Label>
-                  <Input placeholder="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} className="h-9" />
-                </div>
+              <div className="flex flex-wrap gap-2 border-t pt-3">
+                {([
+                  ["options", "Invoice options"],
+                  ["shipping", "Party & shipping"],
+                  ["references", "References"],
+                ] as const).map(([section, label]) => (
+                  <Button key={section} type="button" variant={setupSection === section ? "secondary" : "outline"}
+                    size="sm" aria-expanded={setupSection === section} aria-controls={"invoice-" + section}
+                    onClick={() => setSetupSection(setupSection === section ? null : section)}>
+                    {label}
+                    <ChevronDown className={cn("size-4 transition-transform", setupSection === section && "rotate-180")} />
+                  </Button>
+                ))}
               </div>
-              <div className="grid items-end gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-                <div className="space-y-1.5">
-                  <Label htmlFor="invoice-ref-no">Ref No.</Label>
-                  <div className="flex items-center gap-2">
-                    <Input id="invoice-ref-no" value={refNo} className="h-11" onChange={(e) => {
-                      setRefNo(e.target.value);
-                      if (!e.target.value) setRefDate("");
-                    }} />
-                    <InvoiceReferenceButton ledgerId={ledgerId} partyName={ledgerName} refNo={refNo}
-                      purchaseSide={supplierSide} editId={editInvCode} invType={invType}
-                      onSelect={(number, sourceDate) => {
-                        setRefNo(number);
-                        setRefDate(editDate(sourceDate));
-                      }} />
+              <div id="invoice-options" hidden={setupSection !== "options"}>
+                <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="invoice-bill-no">Bill No.</Label>
+                    <Input id="invoice-bill-no" placeholder="Auto" value={billNo} onChange={(e) => setBillNo(e.target.value)} className="h-9" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Invoice No. (0=auto)</Label>
+                    <Input type="number" min={0} value={invoiceNo} onChange={(e) => setInvoiceNo(parseInt(e.target.value) || 0)} className="h-9" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>GST Type</Label>
+                    <Select value={gstType.toString()} onValueChange={(v) => setGstType(Number(v))}>
+                      <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="0">Regular</SelectItem>
+                        <SelectItem value="1">Composition</SelectItem>
+                        <SelectItem value="2">Unregistered</SelectItem>
+                        <SelectItem value="3">SEZ</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Project Site ID</Label>
+                    <Input type="number" min={0} value={projectSiteId} onChange={(e) => setProjectSiteId(parseInt(e.target.value) || 0)} className="h-9" />
+                  </div>
+                  <div className="flex items-end space-x-2 pb-1.5">
+                    <Checkbox id="useInCompany" checked={useInCompany} onCheckedChange={(v) => setUseInCompany(v === true)} />
+                    <Label htmlFor="useInCompany" className="cursor-pointer">Use In Company</Label>
                   </div>
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="invoice-ref-date">Ref Date</Label>
-                  <Input id="invoice-ref-date" type="date" value={refDate} className="h-11" onChange={(e) => setRefDate(e.target.value)} />
+              </div>
+              <div id="invoice-shipping" hidden={setupSection !== "shipping"}>
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label>Party Name</Label>
+                    <Input value={partyName} onChange={(e) => setPartyName(e.target.value)} className="h-9" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="invoice-ship-to">Ship To</Label>
+                    <Input id="invoice-ship-to" placeholder="Name" value={shipToName} onChange={(e) => setShipToName(e.target.value)} className="h-9" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Attention To</Label>
+                    <Input placeholder="Attention" value={attenTo} onChange={(e) => setAttenTo(e.target.value)} className="h-9" />
+                  </div>
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label>Party Address</Label>
+                    <Input value={partyAddress} onChange={(e) => setPartyAddress(e.target.value)} className="h-9" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>State Code</Label>
+                    <Input type="number" min={0} value={stateCode} onChange={(e) => setStateCode(parseInt(e.target.value) || 0)} className="h-9" />
+                  </div>
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label>Ship To Address</Label>
+                    <Input placeholder="Address" value={shipToAddress} onChange={(e) => setShipToAddress(e.target.value)} className="h-9" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Subject</Label>
+                    <Input placeholder="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} className="h-9" />
+                  </div>
+                </div>
+              </div>
+              <div id="invoice-references" hidden={setupSection !== "references"}>
+                <div className="grid items-end gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="invoice-ref-no">Ref No.</Label>
+                    <div className="flex items-center gap-2">
+                      <Input id="invoice-ref-no" value={refNo} className="h-11" onChange={(e) => {
+                        setRefNo(e.target.value);
+                        if (!e.target.value) setRefDate("");
+                      }} />
+                      <InvoiceReferenceButton ledgerId={ledgerId} partyName={ledgerName} refNo={refNo}
+                        purchaseSide={supplierSide} editId={editInvCode} invType={invType}
+                        onSelect={(number, sourceDate) => {
+                          setRefNo(number);
+                          setRefDate(editDate(sourceDate));
+                        }} />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="invoice-ref-date">Ref Date</Label>
+                    <Input id="invoice-ref-date" type="date" value={refDate} className="h-11" onChange={(e) => setRefDate(e.target.value)} />
+                  </div>
                 </div>
               </div>
             </CardContent>
           </Card>
 
-          {/* ─── Section 4: Items ───────────────────────────── */}
-          <Card className="py-5">
-            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-              <CardTitle className="text-base">Items</CardTitle>
+          <Card className="min-w-0 gap-0 overflow-hidden py-0">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6">
+              <div className="flex items-baseline gap-2">
+                <CardTitle className="text-base">Line items</CardTitle>
+                {lineItems.length > 0 && <span className="text-sm tabular-nums text-muted-foreground">{lineItems.length}</span>}
+              </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button variant="outline" size="sm" onClick={() => setQuickItem({ open: true, name: "", tempId: null })}>
-                  <Plus className="h-4 w-4 mr-1" /> Quick Add Item
+                <Button type="button" variant="outline" size="sm"
+                  onClick={() => setQuickItem({ open: true, name: "", tempId: null })}>
+                  Quick add item
                 </Button>
-                <Button variant="outline" size="sm" onClick={addLineItem}
-                  aria-invalid={!!errors.items || undefined} aria-describedby={errors.items ? "invoice-items-error" : undefined}>
-                  <Plus className="h-4 w-4 mr-1" /> Add Item
-                </Button>
+                {lineItems.length > 0 && (
+                  <Button type="button" size="sm" onClick={addLineItem}><Plus /> Add item</Button>
+                )}
               </div>
             </CardHeader>
-            <CardContent className="p-0">
-              {lineItems.length === 0 ? (
-                <div id="invoice-items-error" className={cn("py-8 text-center text-sm", errors.items ? "text-destructive" : "text-muted-foreground")}>
-                  {errors.items || "No items added."}
+            {lineItems.length === 0 ? (
+              <CardContent className="border-t px-4 pb-4 pt-3 sm:px-6">
+                <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed border-primary/25 bg-primary/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p id="invoice-items-error" className={cn("text-sm font-medium", errors.items && "text-destructive")}>
+                      {errors.items || "No items added"}
+                    </p>
+                  </div>
+                  <Button type="button" className="min-h-10" onClick={addLineItem}
+                    aria-invalid={!!errors.items || undefined} aria-describedby={errors.items ? "invoice-items-error" : undefined}>
+                    <Plus /> Add item
+                  </Button>
                 </div>
-              ) : (
-                <>
-                <div className="overflow-x-auto">
-                  <Table role="table" aria-label="Invoice items" className="block md:table md:min-w-[1700px]">
-                    <TableHeader className="hidden md:table-header-group">
-                      <TableRow>
-                        <TableHead className="w-[44px] ">Sr</TableHead>
-                        <TableHead className="w-[260px] ">Particular</TableHead>
-                        <TableHead className="w-[80px] text-right">Qty</TableHead>
-                        <TableHead className="w-[70px] ">Unit</TableHead>
-                      <TableHead className="w-[180px]">Rate</TableHead>
-                        <TableHead className="w-[72px] text-right">D1</TableHead>
-                        <TableHead className="w-[72px] text-right">D2</TableHead>
-                        <TableHead className="w-[72px] text-right">D3</TableHead>
-                        <TableHead className="w-[100px] text-right">Tax %</TableHead>
-                        <TableHead className="w-[100px] text-right">Amount</TableHead>
-                        <TableHead className="w-[80px] text-right">CGST %</TableHead>
-                        <TableHead className="w-[90px] text-right">CGST ₹</TableHead>
-                        <TableHead className="w-[80px] text-right">SGST %</TableHead>
-                        <TableHead className="w-[90px] text-right">SGST ₹</TableHead>
-                        <TableHead className="w-[80px] text-right">IGST %</TableHead>
-                        <TableHead className="w-[90px] text-right">IGST ₹</TableHead>
-                        <TableHead className="min-w-[260px]">Item Desc</TableHead>
-                        <TableHead className="w-[44px]" />
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody role="rowgroup" className="block md:table-row-group">
-                      {lineItems.map((li, idx) => {
-                        const expanded = detailsRow === li.tempId;
-                        const detailCell = cn("order-1 min-w-0 p-0 md:table-cell md:px-2 md:py-1", !expanded && "hidden");
-                        const itemErrorId = errors.itemPicked && li.item_ID <= 0 ? `item-error-${li.tempId}` : undefined;
-                        const qtyErrorId = errors.itemQty && li.std_Qty <= 0 ? `qty-error-${li.tempId}` : undefined;
-                        return (
-                        <TableRow key={li.tempId} role="row" onClick={() => setActiveRow(li.tempId)}
-                          className={cn("grid grid-cols-3 items-start gap-3 px-4 py-3 md:table-row md:p-0",
-                            activeLine?.tempId === li.tempId && "bg-muted/40")}>
-                          <TableCell className="hidden py-1 text-muted-foreground md:table-cell">{idx + 1}</TableCell>
-                          <TableCell role="cell" className="col-span-3 min-w-0 p-0 md:px-2 md:py-1">
-                            <ItemSearchCell value={li.item_ID} label={li.itemName}
-                              rowNumber={idx + 1} errorId={itemErrorId}
-                              onSelect={(item) => handleItemSelect(li.tempId, item)}
-                              onQuickAdd={(name) => setQuickItem({ open: true, name, tempId: li.tempId })} />
-                            {itemErrorId && <p id={itemErrorId} className="mt-1 whitespace-normal text-xs text-destructive">Select an item.</p>}
-                          </TableCell>
-                          <TableCell role="cell" className="col-start-1 row-start-2 min-w-0 p-0 md:px-2 md:py-1">
-                            <MobileItemLabel>Qty{li.unitName ? ` (${li.unitName})` : ""}</MobileItemLabel>
-                            <Input type="number" min={0} step="any" value={li.std_Qty || ""}
-                              aria-label={`Quantity for ${li.itemName || `item ${idx + 1}`}`}
-                              aria-invalid={!!qtyErrorId || undefined} aria-describedby={qtyErrorId}
-                              onFocus={() => setActiveRow(li.tempId)}
-                              onChange={(e) => updateLineItem(li.tempId, { std_Qty: parseFloat(e.target.value) || 0 })}
-                              className="h-11 px-2 text-right md:h-9 md:w-[72px]" />
-                            {qtyErrorId && <p id={qtyErrorId} className="mt-1 whitespace-normal text-xs text-destructive">Enter a quantity above zero.</p>}
-                          </TableCell>
-                          <TableCell className="hidden py-1 text-sm md:table-cell">{li.unitName || "—"}</TableCell>
-                          <TableCell role="cell" className="col-start-2 row-start-2 min-w-0 p-0 md:px-2 md:py-1">
-                            <MobileItemLabel>Rate</MobileItemLabel>
-                            <div className="flex items-center gap-2">
-                              <Input type="number" min={0} step="any" value={li.std_Rate || ""}
-                                aria-label={`Rate for ${li.itemName || `item ${idx + 1}`}`}
-                                onChange={(e) => updateLineItem(li.tempId, { std_Rate: parseFloat(e.target.value) || 0 })}
-                                className="h-11 px-2 text-right md:h-9 md:w-[92px]" />
-                              <RateHistoryButton className="hidden md:inline-flex" ledgerId={ledgerId} itemId={li.item_ID} itemName={li.itemName}
-                                partyName={ledgerName} date={date} purchaseSide={supplierSide}
-                                editId={editInvCode} invType={invType} />
+              </CardContent>
+            ) : (
+              <CardContent className="border-t p-0">
+                <ul aria-label="Invoice line items" className="divide-y">
+                  {lineItems.map((li, idx) => {
+                    const expanded = detailsRow === li.tempId;
+                    const itemErrorId = errors.itemPicked && li.item_ID <= 0 ? "item-error-" + li.tempId : undefined;
+                    const qtyErrorId = errors.itemQty && li.std_Qty <= 0 ? "qty-error-" + li.tempId : undefined;
+                    const itemLabel = li.itemName || "item " + (idx + 1);
+                    return (
+                      <Collapsible key={li.tempId} asChild open={expanded}
+                        onOpenChange={(open) => setDetailsRow(open ? li.tempId : null)}>
+                        <li className={cn("px-4 py-3 sm:px-6", activeLine?.tempId === li.tempId && "bg-primary/5")}
+                          onClick={() => setActiveRow(li.tempId)}>
+                          <div className={cn("grid grid-cols-3 items-start gap-3", itemRowColumns)}>
+                            <div className="col-span-3 min-w-0 md:col-span-1">
+                              <span className="mb-1 block text-xs font-medium text-muted-foreground">Item</span>
+                              <ItemSearchCell value={li.item_ID} label={li.itemName} rowNumber={idx + 1}
+                                errorId={itemErrorId} autoOpen={newItemRow === li.tempId}
+                                onSelect={(item) => handleItemSelect(li.tempId, item)}
+                                onQuickAdd={(name) => setQuickItem({ open: true, name, tempId: li.tempId })} />
+                              {itemErrorId && <p id={itemErrorId} className="mt-1 text-xs text-destructive">Select an item.</p>}
                             </div>
-                          </TableCell>
-                          <TableCell role="cell" className={detailCell}>
-                            <MobileItemLabel>Discount 1 %</MobileItemLabel>
-                            <Input type="number" min={0} step="any" value={li.discount1 || ""}
-                              aria-label={`Discount 1 percent for item ${idx + 1}`}
-                              onChange={(e) => updateLineItem(li.tempId, { discount1: parseFloat(e.target.value) || 0 })}
-                              className="h-11 px-2 text-right md:h-9 md:w-[64px]" />
-                          </TableCell>
-                          <TableCell role="cell" className={detailCell}>
-                            <MobileItemLabel>Discount 2 %</MobileItemLabel>
-                            <Input type="number" min={0} step="any" value={li.discount2 || ""}
-                              aria-label={`Discount 2 percent for item ${idx + 1}`}
-                              onChange={(e) => updateLineItem(li.tempId, { discount2: parseFloat(e.target.value) || 0 })}
-                              className="h-11 px-2 text-right md:h-9 md:w-[64px]" />
-                          </TableCell>
-                          <TableCell role="cell" className={detailCell}>
-                            <MobileItemLabel>Discount 3 %</MobileItemLabel>
-                            <Input type="number" min={0} step="any" value={li.discount3 || ""}
-                              aria-label={`Discount 3 percent for item ${idx + 1}`}
-                              onChange={(e) => updateLineItem(li.tempId, { discount3: parseFloat(e.target.value) || 0 })}
-                              className="h-11 px-2 text-right md:h-9 md:w-[64px]" />
-                          </TableCell>
-                          <TableCell role="cell" className={cn(detailCell, "col-span-3")}>
-                            <MobileItemLabel>GST %</MobileItemLabel>
-                            <Select value={li.vatPer.toString()}
-                              onValueChange={(v) => updateLineItem(li.tempId, { vatPer: Number(v) })}>
-                              <SelectTrigger aria-label={`GST rate for item ${idx + 1}`} className="h-11 w-full md:h-9 md:w-[92px]">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {[0, 5, 12, 18, 28].map((r) => (
-                                  <SelectItem key={r} value={r.toString()}>{r}%</SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </TableCell>
-                          <TableCell role="cell" className="col-start-3 row-start-2 min-w-0 p-0 text-right md:px-2 md:py-1">
-                            <MobileItemLabel>Line amount</MobileItemLabel>
-                            <span className="block min-h-11 break-all whitespace-normal pt-3 font-mono font-medium md:min-h-0 md:pt-0 md:font-normal">
-                              <span className="md:hidden">₹</span>{li.amount.toFixed(2)}
-                            </span>
-                          </TableCell>
-                          {[
-                            ["CGST %", li.cgstPercent], ["CGST ₹", li.cgstAmount],
-                            ["SGST %", li.sgstPercent], ["SGST ₹", li.sgstAmount],
-                            ["IGST %", li.igstPercent], ["IGST ₹", li.igstAmount],
-                          ].map(([label, value]) => (
-                            <TableCell key={label} role="cell" className={cn(detailCell, "md:text-right")}>
-                              <MobileItemLabel>{label}</MobileItemLabel>
-                              <span className="font-mono text-sm">{Number(value).toFixed(2)}</span>
-                            </TableCell>
-                          ))}
-                          <TableCell role="cell" className={cn(detailCell, "col-span-3")}>
-                            <MobileItemLabel>Description</MobileItemLabel>
-                            <Input value={li.itemDescription} aria-label={`Description for item ${idx + 1}`}
-                              onChange={(e) => updateLineItem(li.tempId, { itemDescription: e.target.value })}
-                              className="h-9" />
-                          </TableCell>
-                          <TableCell className="col-span-2 row-start-3 p-0 md:hidden">
-                            <Button type="button" variant="ghost" size="sm" className="h-11"
-                              aria-expanded={expanded} onClick={() => setDetailsRow(expanded ? null : li.tempId)}>
-                              <ChevronDown className={cn(expanded && "rotate-180")} /> {expanded ? "Hide details" : "Tax & discounts"}
-                            </Button>
-                          </TableCell>
-                          <TableCell className="col-start-3 row-start-3 justify-self-end p-0 md:px-2 md:py-1">
-                            <Button variant="ghost" size="icon" className="size-11 text-destructive/70 hover:text-destructive md:size-8"
-                              aria-label={`Remove item ${idx + 1}`}
-                              onClick={() => removeLineItem(li.tempId)}>
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                        );
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
+                            <div className="min-w-0">
+                              <Label htmlFor={"qty-" + li.tempId} className="mb-1 text-xs text-muted-foreground">
+                                Qty{li.unitName ? " (" + li.unitName + ")" : ""}
+                              </Label>
+                              <Input id={"qty-" + li.tempId} type="number" min={0} step="any" value={li.std_Qty || ""}
+                                aria-label={"Quantity for " + itemLabel} aria-invalid={!!qtyErrorId || undefined}
+                                aria-describedby={qtyErrorId} onFocus={() => setActiveRow(li.tempId)}
+                                onChange={(event) => updateLineItem(li.tempId, { std_Qty: parseFloat(event.target.value) || 0 })}
+                                className="h-11 px-2 text-right tabular-nums md:h-9" />
+                              {qtyErrorId && <p id={qtyErrorId} className="mt-1 text-xs text-destructive">Enter a quantity above zero.</p>}
+                            </div>
+                            <div className="min-w-0">
+                              <Label htmlFor={"rate-" + li.tempId} className="mb-1 text-xs text-muted-foreground">Rate</Label>
+                              <Input id={"rate-" + li.tempId} type="number" min={0} step="any" value={li.std_Rate || ""}
+                                aria-label={"Rate for " + itemLabel}
+                                onChange={(event) => updateLineItem(li.tempId, { std_Rate: parseFloat(event.target.value) || 0 })}
+                                className="h-11 px-2 text-right tabular-nums md:h-9" />
+                            </div>
+                            <div className="min-w-0">
+                              <span className="mb-1 block text-xs font-medium text-muted-foreground">Line amount</span>
+                              <p className="flex min-h-11 items-center break-all font-semibold tabular-nums md:min-h-9">₹{li.amount.toFixed(2)}</p>
+                            </div>
+                            <div className="col-span-3 flex items-center justify-between gap-1 md:col-span-1 md:pt-5">
+                              <CollapsibleTrigger asChild>
+                                <Button type="button" variant="ghost" size="sm" className="h-9 px-2">
+                                  <ChevronDown className={cn("size-4 transition-transform", expanded && "rotate-180")} />
+                                  <span className="md:hidden">Tax & discounts</span>
+                                  <span className="hidden md:inline">Details</span>
+                                </Button>
+                              </CollapsibleTrigger>
+                              <Button type="button" variant="ghost" size="icon" className="size-9 text-muted-foreground hover:text-destructive"
+                                aria-label={"Remove item " + (idx + 1)} onClick={() => removeLineItem(li.tempId)}>
+                                <Trash2 className="size-4" />
+                              </Button>
+                            </div>
+                          </div>
+                          <CollapsibleContent className="mt-3 space-y-3 rounded-lg border bg-background p-3">
+                            <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
+                              {(["discount1", "discount2", "discount3"] as const).map((key, index) => (
+                                <div key={key} className="min-w-0 space-y-1">
+                                  <Label htmlFor={key + "-" + li.tempId} className="text-xs text-muted-foreground">Discount {index + 1} %</Label>
+                                  <Input id={key + "-" + li.tempId} aria-label={"Discount " + (index + 1) + " percent for item " + (idx + 1)}
+                                    type="number" min={0} step="any" value={li[key] || ""}
+                                    onChange={(event) => updateLineItem(li.tempId, { [key]: parseFloat(event.target.value) || 0 })}
+                                    className="h-9 px-2 text-right tabular-nums" />
+                                </div>
+                              ))}
+                              <div className="col-span-3 space-y-1 sm:col-span-1">
+                                <Label htmlFor={"gst-" + li.tempId} className="text-xs text-muted-foreground">GST rate</Label>
+                                <Select value={li.vatPer.toString()} onValueChange={(value) => updateLineItem(li.tempId, { vatPer: Number(value) })}>
+                                  <SelectTrigger id={"gst-" + li.tempId} className="h-9 w-full"><SelectValue /></SelectTrigger>
+                                  <SelectContent>
+                                    {[0, 5, 12, 18, 28].map((rate) => <SelectItem key={rate} value={String(rate)}>{rate}%</SelectItem>)}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            </div>
+                            <dl className="grid grid-cols-3 gap-2 border-t pt-3 text-xs">
+                              {([
+                                ["CGST", li.cgstPercent, li.cgstAmount],
+                                ["SGST", li.sgstPercent, li.sgstAmount],
+                                ["IGST", li.igstPercent, li.igstAmount],
+                              ] as const).map(([tax, percent, amount]) => (
+                                <div key={tax}>
+                                  <dt className="text-muted-foreground">{tax} {percent}%</dt>
+                                  <dd className="font-medium tabular-nums">₹{amount.toFixed(2)}</dd>
+                                </div>
+                              ))}
+                            </dl>
+                            <div className="space-y-1">
+                              <Label htmlFor={"description-" + li.tempId} className="text-xs text-muted-foreground">Description</Label>
+                              <Input id={"description-" + li.tempId} value={li.itemDescription}
+                                onChange={(event) => updateLineItem(li.tempId, { itemDescription: event.target.value })} />
+                            </div>
+                          </CollapsibleContent>
+                        </li>
+                      </Collapsible>
+                    );
+                  })}
+                </ul>
                 {activeLine && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 md:hidden">
-                    <span className="min-w-0 break-words text-sm text-muted-foreground">{activeLine.itemName || "Select an item"}</span>
-                    <RateHistoryButton ledgerId={ledgerId} itemId={activeLine.item_ID} itemName={activeLine.itemName}
-                      partyName={ledgerName} date={date} purchaseSide={supplierSide} editId={editInvCode} invType={invType} />
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted/35 px-4 py-3 sm:px-6">
+                    <div className="min-w-0 space-y-1">
+                      <p className="truncate text-sm font-medium">{activeLine.itemName || "Select an item"}</p>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        <span aria-live="polite">Current stock <strong className="text-foreground">
+                          {stock.data != null ? stock.data.toFixed(2) : stock.isFetching ? "Checking…" : stock.isError ? "Unavailable" : "—"}
+                        </strong></span>
+                        {activeLine.hsnNo && <span>HSN/SAC <strong className="text-foreground">{activeLine.hsnNo}</strong></span>}
+                        {activeLine.lastPurchaseRate != null && (
+                          <span>Last purchase rate <strong className="text-foreground">{activeLine.lastPurchaseRate.toFixed(2)}</strong></span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <RateHistoryButton ledgerId={ledgerId} itemId={activeLine.item_ID} itemName={activeLine.itemName}
+                        partyName={ledgerName} date={date} purchaseSide={supplierSide} editId={editInvCode} invType={invType} />
+                      <Button type="button" variant="outline" className="h-11"
+                        disabled={!activeLine.item_ID || !selectedStockPlace || stock.isFetching}
+                        onClick={() => {
+                          if (activeLine.tempId === activeRow) void stock.refetch();
+                          else setActiveRow(activeLine.tempId);
+                        }}>Check stock</Button>
+                    </div>
                   </div>
                 )}
-                <div className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t px-4 py-3 text-xs text-muted-foreground">
-                  <span>HSN/SAC - <b className="text-foreground">{activeLine?.hsnNo || "—"}</b></span>
-                  <span aria-live="polite">Current stock - <b className="text-foreground">
-                    {stock.data != null ? stock.data.toFixed(2) : stock.isFetching ? "Checking…" : stock.isError ? "Unavailable" : "—"}
-                  </b></span>
-                  {activeLine?.lastPurchaseRate != null &&
-                    <span>Last Pur Rate - <b className="text-foreground">{activeLine.lastPurchaseRate.toFixed(2)}</b></span>}
-                  <Button type="button" variant="outline" size="sm" className="ml-auto h-11 sm:h-8"
-                    disabled={!activeLine?.item_ID || !selectedStockPlace || stock.isFetching}
-                    onClick={() => {
-                      if (activeLine?.tempId === activeRow) void stock.refetch();
-                      else if (activeLine) setActiveRow(activeLine.tempId);
-                    }}>Check Stock</Button>
-                </div>
-                </>
-              )}
-            </CardContent>
+              </CardContent>
+            )}
           </Card>
 
           {/* ─── Payment ───────────────────────────────────── */}
@@ -1367,9 +1360,9 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                   <InvoiceTransactionButton invoice={bankInvoice} bankDetails className="border" />
                 </div>
               )}
-              <div className="mt-5 border-t pt-4">
-                <div className="mb-3 text-sm font-medium text-muted-foreground">Other Details</div>
-                <div className="grid gap-4 sm:grid-cols-3">
+              <div className="mt-3 border-t pt-2">
+                <InvoiceDisclosure label="Transport & other details">
+                  <div className="grid gap-4 sm:grid-cols-3">
                   <div className="space-y-1.5"><Label>Transport By</Label>
                     <Input value={transportBy} onChange={(e) => setTransportBy(e.target.value)} className="h-9" /></div>
                   <div className="space-y-1.5"><Label>Vehicle No</Label>
@@ -1389,144 +1382,160 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                       <SelectContent>{["Counter", "Field Sales"].map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent>
                     </Select></div>
                 </div>
+                </InvoiceDisclosure>
               </div>
             </CardContent>
           </Card>
 
         </div>
 
-        {/* ═══ RIGHT COLUMN — Summary ═════════════════════════════ */}
-        <div className="space-y-6">
-          <Card className="py-5">
-            <CardHeader><CardTitle className="text-base">Summary</CardTitle></CardHeader>
+        <aside aria-label="Invoice summary" className="min-w-0 xl:sticky xl:top-4">
+          <Card className="gap-4 py-4">
+            <CardHeader><CardTitle className="text-base">Invoice summary</CardTitle></CardHeader>
             <CardContent className="space-y-3">
-              <div className="flex justify-between text-sm">
-                <span className="text-muted-foreground">Item Subtotal</span>
-                <span className="font-mono">₹{totals.itemSubTotal.toFixed(2)}</span>
-              </div>
-
-              {/* Extra charges — every master charge; tick / edit the ones the bill needs */}
-              <div className="space-y-2 border-t pt-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium">
-                    Extra Charges
-                    <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                      {appliedCount}/{sortedMasters.length}
-                    </span>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <Checkbox id="appliedOnly" checked={appliedOnly} onCheckedChange={(v) => setAppliedOnly(v === true)} />
-                    <Label htmlFor="appliedOnly" className="text-xs cursor-pointer">Applied only</Label>
-                  </div>
-                </div>
-                {sortedMasters.length > 8 && (
-                  <div className="relative">
-                    <Search className="absolute left-2 top-2 h-3.5 w-3.5 text-muted-foreground" />
-                    <Input placeholder="Filter charges..." value={chargeFilter}
-                      onChange={(e) => setChargeFilter(e.target.value)} className="h-7 pl-7 text-xs" />
-                  </div>
-                )}
-                {loadingCharges ? (
-                  <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading charges…
-                  </div>
-                ) : chargesError ? (
-                  <div className="flex items-center justify-between gap-2 py-2">
-                    <p role="alert" className="text-xs text-destructive">Could not load extra charges.</p>
-                    <Button type="button" variant="outline" size="sm" aria-invalid={!!errors.charges || undefined}
-                      onClick={() => retryCharges()}>Retry</Button>
-                  </div>
-                ) : visibleCharges.length === 0 ? (
-                  <p className="py-3 text-center text-xs text-muted-foreground">
-                    {sortedMasters.length === 0
-                      ? "No extra charges configured."
-                      : appliedOnly && appliedCount === 0 && !chargeFilter.trim()
-                        ? "No charges applied. Untick “Applied only” to add one."
-                        : "No charges match."}
-                  </p>
-                ) : (
-                  <div className="max-h-[300px] divide-y overflow-y-auto rounded-md border">
-                    {visibleCharges.map((r) => {
-                      const input = chargeInputs[r.id] ?? defaultInput(r.master);
-                      const isTax = r.gstKind !== null;
-                      const gstRate = !isTax ? r.master.taxPercent ?? 0 : 0;
-                      return (
-                        <div key={r.id}
-                          className={cn("grid grid-cols-[18px_1fr_64px_84px] items-center gap-2 px-2 py-1.5",
-                            !r.enabled && "text-muted-foreground")}>
-                          <Checkbox checked={r.enabled} disabled={isTax}
-                            aria-label={`Apply ${r.master.name}`}
-                            onCheckedChange={(v) => updateCharge(r.id, { enabled: v === true })} />
-                          <div className="min-w-0 text-sm leading-tight">
-                            <div className="truncate" title={r.master.name}>{r.master.name}</div>
-                            {(isTax || gstRate > 0 || r.master.isPositiveEffect === false) && (
-                              <div className="text-[10px] text-muted-foreground">
-                                {[isTax && "auto", gstRate > 0 && `GST ${gstRate}%`, r.master.isPositiveEffect === false && "less"]
-                                  .filter(Boolean).join(" · ")}
-                              </div>
-                            )}
-                          </div>
-                          {r.percentBased ? (
-                            <div className="relative">
-                              <Input type="number" min={0} step="any" value={input.percent || ""}
-                                onChange={(e) => updateCharge(r.id, { percent: parseFloat(e.target.value) || 0 })}
-                                className="h-7 px-1.5 pr-5 text-right text-xs" />
-                              <span className="pointer-events-none absolute right-1.5 top-1.5 text-[10px] text-muted-foreground">%</span>
-                            </div>
-                          ) : <span />}
-                          {isTax || r.percentBased ? (
-                            <span className="text-right font-mono text-sm">
-                              {r.enabled && r.sign < 0 ? "−" : ""}{r.enabled ? r.amount.toFixed(2) : "0.00"}
-                            </span>
-                          ) : (
-                            <Input type="number" min={0} step="any" value={input.amount || ""}
-                              onChange={(e) => updateCharge(r.id, { amount: parseFloat(e.target.value) || 0 })}
-                              className="h-7 px-1.5 text-right text-xs" />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                {errors.charges && !chargesError && (
-                  <p tabIndex={-1} aria-invalid="true" className="text-sm text-destructive">{errors.charges}</p>
-                )}
-              </div>
-
-              <div className="flex justify-between text-sm">
-                <span className="text-muted-foreground">Extra Charges Total</span>
-                <span className="font-mono">₹{totals.extraSubTotal.toFixed(2)}</span>
-              </div>
-              <div className="flex items-center justify-between text-sm">
-                <div className="flex items-center gap-2">
-                  <Checkbox id="isRoundOff" checked={isRoundOff} onCheckedChange={(v) => setIsRoundOff(v === true)} />
-                  <Label htmlFor="isRoundOff" className="cursor-pointer text-muted-foreground">Round Off</Label>
-                </div>
-                <span className="font-mono">{totals.roundOff < 0 ? "−" : ""}₹{Math.abs(totals.roundOff).toFixed(2)}</span>
-              </div>
-              <Separator />
-              <div className="flex items-center justify-between font-semibold">
-                <span>Grand Total</span>
+              <div className="flex flex-wrap items-center justify-between gap-x-2 rounded-xl border border-primary/15 bg-primary/5 px-4 py-3">
+                <span className="text-sm font-medium">Grand total</span>
                 {bankInvoice ? (
                   <InvoiceTransactionButton invoice={bankInvoice}
-                    amount={`₹${totals.grandTotal.toFixed(2)}`} className="font-mono text-lg" />
+                    amount={"₹" + totals.grandTotal.toFixed(2)} className="-mr-2 px-2 text-xl font-bold tabular-nums text-primary" />
                 ) : (
-                  <span className="font-mono text-lg">₹{totals.grandTotal.toFixed(2)}</span>
+                  <span className="break-all text-2xl font-bold tabular-nums text-primary">₹{totals.grandTotal.toFixed(2)}</span>
                 )}
+              </div>
+
+              <dl className="space-y-2 text-sm">
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted-foreground">Item subtotal</dt>
+                  <dd className="tabular-nums">₹{totals.itemSubTotal.toFixed(2)}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <dt>
+                    <Dialog>
+                      <DialogTrigger asChild>
+                        <Button type="button" variant="ghost" size="sm" className="-ml-2 h-8 px-2" disabled={loadingCharges || chargesError}>
+                          Extra charges{appliedCount > 0 && <span className="text-xs text-muted-foreground">({appliedCount})</span>}
+                          <ChevronRight className="size-4 text-muted-foreground" />
+                        </Button>
+                      </DialogTrigger>
+                      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-xl">
+                        <DialogHeader>
+                          <DialogTitle>Extra charges</DialogTitle>
+                          <DialogDescription>Apply or adjust the charges for this invoice.</DialogDescription>
+                        </DialogHeader>
+                        <div className="flex items-center gap-2">
+                          <Checkbox id="appliedOnly" checked={appliedOnly} onCheckedChange={(value) => setAppliedOnly(value === true)} />
+                          <Label htmlFor="appliedOnly" className="cursor-pointer text-sm">Applied only</Label>
+                        </div>
+                        {sortedMasters.length > 8 && (
+                          <div className="relative">
+                            <Search className="absolute left-2 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                            <Input placeholder="Filter charges..." value={chargeFilter}
+                              onChange={(e) => setChargeFilter(e.target.value)} className="h-7 pl-7 text-xs" />
+                          </div>
+                        )}
+                        {loadingCharges ? (
+                          <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading charges…
+                          </div>
+                        ) : chargesError ? (
+                          <div className="flex items-center justify-between gap-2 py-2">
+                            <p role="alert" className="text-xs text-destructive">Could not load extra charges.</p>
+                            <Button type="button" variant="outline" size="sm" aria-invalid={!!errors.charges || undefined}
+                              onClick={() => retryCharges()}>Retry</Button>
+                          </div>
+                        ) : visibleCharges.length === 0 ? (
+                          <p className="py-3 text-center text-xs text-muted-foreground">
+                            {sortedMasters.length === 0
+                              ? "No extra charges configured."
+                              : appliedOnly && appliedCount === 0 && !chargeFilter.trim()
+                                ? "No charges applied. Untick “Applied only” to add one."
+                                : "No charges match."}
+                          </p>
+                        ) : (
+                          <div className="max-h-[300px] divide-y overflow-y-auto rounded-md border">
+                            {visibleCharges.map((r) => {
+                              const input = chargeInputs[r.id] ?? defaultInput(r.master);
+                              const isTax = r.gstKind !== null;
+                              const gstRate = !isTax ? r.master.taxPercent ?? 0 : 0;
+                              return (
+                                <div key={r.id}
+                                  className={cn("grid grid-cols-[18px_1fr_64px_84px] items-center gap-2 px-2 py-1.5",
+                                    !r.enabled && "text-muted-foreground")}>
+                                  <Checkbox checked={r.enabled} disabled={isTax}
+                                    aria-label={`Apply ${r.master.name}`}
+                                    onCheckedChange={(v) => updateCharge(r.id, { enabled: v === true })} />
+                                  <div className="min-w-0 text-sm leading-tight">
+                                    <div className="truncate" title={r.master.name}>{r.master.name}</div>
+                                    {(isTax || gstRate > 0 || r.master.isPositiveEffect === false) && (
+                                      <div className="text-[10px] text-muted-foreground">
+                                        {[isTax && "auto", gstRate > 0 && `GST ${gstRate}%`, r.master.isPositiveEffect === false && "less"]
+                                          .filter(Boolean).join(" · ")}
+                                      </div>
+                                    )}
+                                  </div>
+                                  {r.percentBased ? (
+                                    <div className="relative">
+                                      <Input type="number" min={0} step="any" value={input.percent || ""}
+                                        aria-label={r.master.name + " percentage"}
+                                        onChange={(e) => updateCharge(r.id, { percent: parseFloat(e.target.value) || 0 })}
+                                        className="h-7 px-1.5 pr-5 text-right text-xs" />
+                                      <span className="pointer-events-none absolute right-1.5 top-1.5 text-[10px] text-muted-foreground">%</span>
+                                    </div>
+                                  ) : <span />}
+                                  {isTax || r.percentBased ? (
+                                    <span className="text-right font-mono text-sm">
+                                      {r.enabled && r.sign < 0 ? "−" : ""}{r.enabled ? r.amount.toFixed(2) : "0.00"}
+                                    </span>
+                                  ) : (
+                                    <Input type="number" min={0} step="any" value={input.amount || ""}
+                                      aria-label={r.master.name + " amount"}
+                                      onChange={(e) => updateCharge(r.id, { amount: parseFloat(e.target.value) || 0 })}
+                                      className="h-7 px-1.5 text-right text-xs" />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </DialogContent>
+                    </Dialog>
+                  </dt>
+                  <dd className="tabular-nums">₹{totals.extraSubTotal.toFixed(2)}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="flex items-center gap-2">
+                    <Checkbox id="isRoundOff" checked={isRoundOff} onCheckedChange={(value) => setIsRoundOff(value === true)} />
+                    <Label htmlFor="isRoundOff" className="cursor-pointer text-muted-foreground">Round off</Label>
+                  </dt>
+                  <dd className="tabular-nums">{totals.roundOff < 0 ? "−" : ""}₹{Math.abs(totals.roundOff).toFixed(2)}</dd>
+                </div>
+              </dl>
+              {loadingCharges && <p role="status" className="text-xs text-muted-foreground">Loading extra charges…</p>}
+              {chargesError && (
+                <div className="flex items-center justify-between gap-2">
+                  <p role="alert" className="text-xs text-destructive">Could not load extra charges.</p>
+                  <Button type="button" variant="outline" size="sm" aria-invalid={!!errors.charges || undefined}
+                    onClick={() => retryCharges()}>Retry</Button>
+                </div>
+              )}
+              {errors.charges && !chargesError && (
+                <p tabIndex={-1} aria-invalid="true" className="text-sm text-destructive">{errors.charges}</p>
+              )}
+
+              <div className="space-y-1 border-t pt-3">
+                <Button className="h-11 w-full"
+                  onClick={handleSubmit} disabled={createMutation.isPending || loadingCharges}>
+                  {createMutation.isPending ? (
+                    <><Loader2 className="h-4 w-4 animate-spin" /> {editInvCode ? "Updating..." : "Creating..."}</>
+                  ) : (
+                    <><Save className="h-4 w-4" /> {editInvCode ? `Update ${title}` : `Create ${title}`}</>
+                  )}
+                </Button>
+                <Button variant="ghost" className="w-full" onClick={leaveForm} disabled={createMutation.isPending}>Cancel</Button>
               </div>
             </CardContent>
           </Card>
-
-          <Button className="w-full gap-2 h-11 text-base"
-            onClick={handleSubmit} disabled={createMutation.isPending || loadingCharges}>
-            {createMutation.isPending ? (
-              <><Loader2 className="h-4 w-4 animate-spin" /> {editInvCode ? "Updating..." : "Creating..."}</>
-            ) : (
-              <><Save className="h-4 w-4" /> {editInvCode ? `Update ${title}` : `Create ${title}`}</>
-            )}
-          </Button>
-          <Button variant="outline" className="w-full" onClick={leaveForm} disabled={createMutation.isPending}>Cancel</Button>
-        </div>
+        </aside>
       </div>
 
       <AlertDialog open={confirmLeave} onOpenChange={setConfirmLeave}>
@@ -1563,18 +1572,4 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
       />
     </div>
   );
-}
-
-// ═══════════════════════════════════════════════════════════════════
-//  FragmentRow helper — allows adjacent TableRows without a wrapper
-// ═══════════════════════════════════════════════════════════════════
-function FragmentRow({ children }: { children: React.ReactNode }) {
-  return <>{children}</>;
-}
-
-// ═══════════════════════════════════════════════════════════════════
-//  Separator (inline)
-// ═══════════════════════════════════════════════════════════════════
-function Separator() {
-  return <div className="border-t" />;
 }
