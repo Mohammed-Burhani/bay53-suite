@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useCallback, useEffect, useRef } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,16 +40,19 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { format } from "date-fns";
-import { useInvoiceCreate, useInvoiceById, useInvoiceItemStock, useTncSearch, useExtraCharges } from "@/lib/hooks/useInvoices";
+import { useInvoiceCreate, useInvoiceById, useInvoiceItemStock, useInvoiceMovementSetup, useTncSearch, useExtraCharges } from "@/lib/hooks/useInvoices";
 import { useStockPlaces, useItemSearch, useLedgersByGroup } from "@/lib/hooks/useReports";
+import { useItemById } from "@/lib/hooks/useItemMaster";
+import { conversionUnitLabel, itemUnitConversions } from "@/lib/items/item-form";
 import { LedgerSearchInput } from "@/components/reports/LedgerSearchInput";
 import { QuickAddLedgerDialog } from "@/components/invoice/QuickAddLedgerDialog";
 import { QuickAddItemDialog } from "@/components/invoice/QuickAddItemDialog";
 import { InvoiceBankLedger, InvoiceReferenceButton, InvoiceTransactionButton, RateHistoryButton } from "@/components/invoice/InvoiceLookups";
 import { isBankPayment } from "@/lib/invoices/lookups";
 import { isPurchaseSide } from "@/lib/invoices/quick-add";
+import { readStockPlaceDefaults } from "@/lib/invoices/stock-place-defaults";
 import type { Item, Ledger } from "@/lib/types/reports.types";
-import type { InvoiceDetail, InvoiceCreateExtraCharge, InvoiceCreatePayload } from "@/lib/types/invoice.types";
+import type { InvoiceDetail, InvoiceItemDetail, InvoiceCreateExtraCharge, InvoiceCreatePayload } from "@/lib/types/invoice.types";
 import type { Tnc } from "@/lib/types/master.types";
 import { computeCharges, defaultInput, round2, sortCharges, type ChargeInput } from "@/lib/invoices/extra-charges";
 import { getActiveRules } from "@/lib/invoice-validation";
@@ -116,6 +119,8 @@ interface LineItem {
   emptyBoxes: number;
   rackId: number;
   // Stock
+  stockPlaceId: number | null;
+  stockDirection?: 1 | -1;
   inventoryMoved: number;
   currentStck: number;
   unitName?: string;
@@ -155,6 +160,17 @@ interface FooterNoteRow {
 // ═══════════════════════════════════════════════════════════════════
 
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
+const decimal = (value: number) => Number(value.toPrecision(12));
+
+function openFieldAction(event: KeyboardEvent<HTMLInputElement>, actionId: string) {
+  if (!event.ctrlKey || event.key !== "Enter" || event.repeat) return;
+  const button = document.getElementById(actionId);
+  if (button instanceof HTMLButtonElement && !button.disabled) {
+    event.preventDefault();
+    button.focus();
+    button.click();
+  }
+}
 
 // Edit-prefill helpers: coerce unknown API values into form-shaped strings.
 const REC_BY_OPTIONS = ["Credit", "Cash", "Bank", "Adjust"];
@@ -183,7 +199,7 @@ function emptyLineItem(tempId: string): LineItem {
     igstPercent: 0, igstAmount: 0,
     mfrItemName: "", itemDescription: "",
     vehicleWeigth: 0, emptyBoxWeigth: 0, totalWeigth: 0, emptyBoxes: 0, rackId: 0,
-    inventoryMoved: 0, currentStck: 0, conversion: 1,
+    stockPlaceId: null, inventoryMoved: 0, currentStck: 0, conversion: 1,
     invoiceItemSubDetail: [],
   };
 }
@@ -218,20 +234,40 @@ function applyAmounts(li: LineItem, interState: boolean): LineItem {
   }
   // When there's no conversion unit, the backend stores & validates the conversion
   // qty/rate/factor as equal to the standard ones (confirmed from /Invoice/GetById).
-  if (li.conv_Unit === 0) {
-    li.conv_Qty = li.std_Qty;
-    li.conv_Rate = li.std_Rate;
-    li.conversion = 1;
-  }
+  if (li.conv_Unit === 0) li.conversion = 1;
+  const factor = li.conversion > 0 ? li.conversion : 1;
+  li.conv_Qty = decimal(li.std_Qty / factor);
+  li.conv_Rate = decimal(li.std_Rate * factor);
   return li;
+}
+
+function copyReferenceLine(item: InvoiceItemDetail, interState: boolean): LineItem {
+  return applyAmounts({
+    ...emptyLineItem(crypto.randomUUID()),
+    item_ID: item.item_ID,
+    itemName: item.mfrItemName || item.itemDescription || `Item ${item.item_ID}`,
+    mfrItemName: item.mfrItemName ?? "",
+    itemDescription: item.itemDescription ?? "",
+    std_Qty: item.std_Qty,
+    std_Rate: item.std_Rate,
+    conv_Qty: item.conv_Qty,
+    conv_Rate: item.conv_Rate,
+    conv_Unit: item.conv_Unit ?? 0,
+    conversion: item.conv_Unit && item.conv_Qty > 0 ? item.std_Qty / item.conv_Qty : item.conversion || 1,
+    vatPer: item.vatPer || 0,
+    discount1: item.discount1 || 0,
+    discount2: item.discount2 || 0,
+    discount3: item.discount3 || 0,
+  }, interState);
 }
 
 // One stock-movement entry per line, as stored by the backend for valid invoices:
 // { qty: <line qty>, effect: -1 (out), new0_Against1: false (fresh movement), conversion: 1 }.
-function buildStockSubDetail(li: LineItem, invType: number): ItemSubDetail[] {
+function buildStockSubDetail(li: LineItem, invType: number, movementEffect: number | undefined): ItemSubDetail[] {
   const existing = (li.invoiceItemSubDetail ?? []).filter((sd) => sd.qty > 0);
-  if (existing.length === 1 && li.conv_Unit === 0 && !existing[0].new0_Against1 && !existing[0].refName && !existing[0].subDetIdRef) {
-    return [{ ...existing[0], qty: li.std_Qty }];
+  const effect = movementEffect ?? (invType === 3 || invType === 9 ? 1 : -1);
+  if (existing.length === 1 && !existing[0].new0_Against1 && !existing[0].refName && !existing[0].subDetIdRef) {
+    return [{ ...existing[0], qty: li.std_Qty, conversion: li.conversion || 1, effect: movementEffect ?? existing[0].effect }];
   }
   if (existing.length > 0) {
     return existing; // edit mode — send back the restored entries
@@ -241,7 +277,7 @@ function buildStockSubDetail(li: LineItem, invType: number): ItemSubDetail[] {
     subDetId: 0, invDetId: 0,
     new0_Against1: false,
     qty: li.std_Qty,
-    effect: -1, // sales/challan: stock out
+    effect,
     invCode: 0, refName: "",
     invType,
     subDetIdRef: 0,
@@ -370,14 +406,15 @@ function TncSearchCell({
   const [selectedTnc, setSelectedTnc] = useState<Tnc | null>(null);
   const { data: results = [], isFetching } = useTncSearch(search);
   const hasSearch = search.trim().length > 0;
+  const termLabel = selectedTnc?.name ?? results.find((term) => term.tncID === value)?.name;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="outline" role="combobox" aria-expanded={open}
           className="w-full justify-between font-normal text-left h-9">
-          {selectedTnc ? <span className="truncate">{selectedTnc.name}</span>
-            : <span className="text-muted-foreground">Search TNC...</span>}
+          {termLabel ? <span className="truncate">{termLabel}</span>
+            : <span className="text-muted-foreground">{value ? `Saved term ${value}` : "Search terms…"}</span>}
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-[420px] p-0" align="start">
@@ -435,6 +472,14 @@ interface InvoiceCreateFormProps {
 export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: InvoiceCreateFormProps) {
   const router = useRouter();
   const createMutation = useInvoiceCreate();
+  const supplierSide = isPurchaseSide(invType);
+  const stockMovement = [13, 14, 15].includes(invType);
+  const movementSetup = useInvoiceMovementSetup(invType, stockMovement);
+  const configuredEffect = movementSetup.data?.stockEffect;
+  const expectedEffect = invType === 13 ? 1 : invType === 14 ? -1 : undefined;
+  const fixedStockEffect = (configuredEffect === 1 || configuredEffect === -1) &&
+    (expectedEffect === undefined || expectedEffect === configuredEffect) ? configuredEffect : undefined;
+  const choosesDirection = invType === 15 && configuredEffect === 0;
 
   // Master data
   const { data: stockPlaces = [], isLoading: loadingSp } = useStockPlaces();
@@ -453,7 +498,11 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   const [invoiceNo, setInvoiceNo] = useState<number>(0);
   // Stock place id. null = nothing picked yet. The API returns sp_ID = 0 for real
   // stock places, so 0 is a VALID selection — only null blocks submit.
-  const [spCode, setSpCode] = useState<number | null>(null);
+  const [spSelection, setSpCode] = useState<number | null>();
+  const [defaultPlace] = useState(() => readStockPlaceDefaults()[stockMovement ? "stock" : supplierSide ? "purchase" : "sales"]);
+  const spCode = spSelection === undefined && !editInvCode
+    ? stockPlaces.find((place) => place.isStockPlace && place.sp_ID === defaultPlace)?.sp_ID ?? null
+    : spSelection ?? null;
   const [gstType, setGstType] = useState<number>(0);
   // Supply type: false = intra-state (CGST+SGST), true = inter-state (IGST)
   const [interState, setInterState] = useState(false);
@@ -542,7 +591,9 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
     setOtherRefNo(editStr(d.otherRefNo));
     setOtherRefDate(editDate(d.otherRefDate));
     setSubject(editStr(d.subject));
-    setNote(editStr(d.note));
+    setSalesLedger(Number(d.salesLedger) || 0);
+    setPurchaseLedger(Number(d.purchaseLedger) || 0);
+    setSalesman(editStr(d.salesman));
 
     // Section 4: Items — keep the exact amounts/GST split from the API
     const items = Array.isArray(d.invoiceItemDetail) ? d.invoiceItemDetail : [];
@@ -567,7 +618,10 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
       mfrItemName: editStr(li.mfrItemName), itemDescription: editStr(li.itemDescription),
       vehicleWeigth: li.vehicleWeigth, emptyBoxWeigth: li.emptyBoxWeigth,
       totalWeigth: li.totalWeigth, emptyBoxes: li.emptyBoxes, rackId: li.rackId ?? 0,
-      inventoryMoved: li.inventoryMoved, currentStck: li.currentStck, conversion: li.conversion,
+      stockPlaceId: li.sp_Code != null && li.sp_Code !== d.spCode ? li.sp_Code : null,
+      stockDirection: li.invoiceItemSubDetail?.find(({ effect }) => effect === 1 || effect === -1)?.effect as 1 | -1 | undefined,
+      inventoryMoved: li.inventoryMoved, currentStck: li.currentStck,
+      conversion: li.conv_Unit && li.conv_Qty > 0 ? li.std_Qty / li.conv_Qty : li.conversion || 1,
       invoiceItemSubDetail: (li.invoiceItemSubDetail ?? []).map((sd) => ({
         id: sd.id ?? 0, sessionId: sd.sessionId ?? "",
         subDetId: sd.subDetId, invDetId: sd.invDetId, new0_Against1: sd.new0_Against1,
@@ -624,7 +678,6 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   const [otherRefNo, setOtherRefNo] = useState("");
   const [otherRefDate, setOtherRefDate] = useState("");
   const [subject, setSubject] = useState("");
-  const [note, setNote] = useState("");
 
   // ── Section 4: Items ─────────────────────────────────────────
   const [lineItems, setLineItems] = useState<LineItem[]>([]);
@@ -632,9 +685,13 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   const [detailsRow, setDetailsRow] = useState<string | null>(null);
   const [newItemRow, setNewItemRow] = useState<string | null>(null);
   const activeLine = lineItems.find((l) => l.tempId === activeRow) ?? lineItems[0];
-  const selectedStockPlace = stockPlaces.find((place) => place.sp_ID === spCode);
+  const unitMaster = useItemById(lineItems.find((line) => line.tempId === detailsRow)?.item_ID ?? null);
+  const availableUnits = itemUnitConversions(unitMaster.data)
+    .filter((row) => Number(row.convUnit) > 0 && Number.isFinite(Number(row.convQty)) && Number(row.convQty) > 0);
+  const selectedStockPlace = stockPlaces.find((place) => place.sp_ID === (activeLine?.stockPlaceId ?? spCode));
   const stock = useInvoiceItemStock(activeLine?.item_ID, activeLine?.stockItemName, selectedStockPlace,
     !!activeRow && activeLine?.tempId === activeRow);
+  const currentStock = stock.data?.current;
 
   const addLineItem = useCallback(() => {
     const tempId = `item_${Date.now()}_${lineItems.length}`;
@@ -653,7 +710,8 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
       const updated = { ...li, ...patch };
       const amountsChanged = li.std_Qty !== updated.std_Qty || li.std_Rate !== updated.std_Rate ||
         li.discount1 !== updated.discount1 || li.discount2 !== updated.discount2 ||
-        li.discount3 !== updated.discount3 || li.vatPer !== updated.vatPer;
+        li.discount3 !== updated.discount3 || li.vatPer !== updated.vatPer ||
+        li.conv_Unit !== updated.conv_Unit || li.conversion !== updated.conversion;
       return amountsChanged ? applyAmounts(updated, interState) : updated;
     }));
   }, [interState]);
@@ -676,16 +734,16 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
           hsnNo: item.hsnNo,
           lastPurchaseRate: item.last_PurchaseRate,
           unitName: item.std_Unit,
-          std_Rate: item.std_Sell_Rate || 0,
-          vatPer: item.vatPer || 0,
+          ...(li.item_ID !== item.item_ID ? { conv_Unit: 0, conversion: 1 } : {}),
+          std_Rate: supplierSide || stockMovement ? (item.last_PurchaseRate || item.avg_PurchaseRate || 0) : (item.std_Sell_Rate || 0),
+          vatPer: stockMovement ? 0 : item.vatPer || 0,
           discount1: 0, discount2: 0, discount3: 0,
         }, interState)
       )
     );
-  }, [interState]);
+  }, [interState, supplierSide, stockMovement]);
 
   // ── Quick add (ledger / item masters) ─────────────────────────
-  const supplierSide = isPurchaseSide(invType);
   const [quickLedger, setQuickLedger] = useState<{ open: boolean; name: string }>({ open: false, name: "" });
   // tempId = the line the new item goes on; null = first empty line, or a new one.
   const [quickItem, setQuickItem] = useState<{ open: boolean; name: string; tempId: string | null }>({ open: false, name: "", tempId: null });
@@ -708,9 +766,13 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
   // ── Section 5: Extra Charges ─────────────────────────────────
   // Every master charge is listed; chargeInputs holds only what the user touched.
-  const {
-    data: chargeMasters = [], isLoading: loadingCharges, isError: chargesError, refetch: retryCharges,
-  } = useExtraCharges();
+  const chargeQuery = useExtraCharges(!stockMovement);
+  const movementCharges = movementSetup.data?.extraCharges;
+  const chargeMasters = useMemo(
+    () => stockMovement ? (movementCharges ?? []).map((charge) => ({ ...charge })) : chargeQuery.data ?? [],
+    [stockMovement, movementCharges, chargeQuery.data],
+  );
+  const { isLoading: loadingCharges, isError: chargesError, refetch: retryCharges } = stockMovement ? movementSetup : chargeQuery;
   const sortedMasters = useMemo(() => sortCharges(chargeMasters), [chargeMasters]);
   const [chargeInputs, setChargeInputs] = useState<Record<number, ChargeInput>>({});
   const [chargeFilter, setChargeFilter] = useState("");
@@ -743,12 +805,9 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
   // ── Section 8: Financial Settings ────────────────────────────
   const [recBy, setRecBy] = useState("");
-  // Display-only (not in the save payload yet)
-  const [transportBy, setTransportBy] = useState("");
-  const [vehicleNo, setVehicleNo] = useState("");
-  const [lrNo, setLrNo] = useState("");
-  const [salesLedgerName, setSalesLedgerName] = useState("GST Sales");
-  const [salesmanName, setSalesmanName] = useState("");
+  const [salesLedger, setSalesLedger] = useState(0);
+  const [purchaseLedger, setPurchaseLedger] = useState(0);
+  const [salesman, setSalesman] = useState("");
   const [dueDays, setDueDays] = useState(0);
   const [billStatus, setBillStatus] = useState(0);
   const [profit, setProfit] = useState(0);
@@ -759,8 +818,6 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
   // Collapsible state for advanced sections
   const [setupSection, setSetupSection] = useState<"options" | "shipping" | "references" | null>(null);
-  const [showTnc, setShowTnc] = useState(false);
-  const [showFooter, setShowFooter] = useState(false);
 
   // ── Totals ───────────────────────────────────────────────────
   const totals = useMemo(() => {
@@ -789,6 +846,11 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
     .filter((rule) => !rule.check(validationContext))
     .map(({ id, message }) => [id, message]));
   if (!date) issues.date = "Enter an invoice date";
+  if (stockMovement && !fixedStockEffect && !choosesDirection) {
+    issues.stockEffect = movementSetup.isFetching ? "Loading stock movement setup…" : "The ERP could not provide the stock movement direction for this document.";
+  } else if (choosesDirection && lineItems.some((line) => !line.stockDirection)) {
+    issues.stockEffect = "Choose whether to add or remove stock for every line.";
+  }
   if (chargesError) issues.charges = "Could not load extra charges.";
   if (!loadingCharges && !chargesError && totals.missingGst.length > 0) {
     issues.charges = `Configure ${totals.missingGst.join(", ").toUpperCase()} in Extra Charges before saving`;
@@ -805,10 +867,10 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
   const draftKey = `${invType}:${editInvCode ?? "new"}`;
   const draft = JSON.stringify({
-    date, billNo, invoiceNo, spCode, gstType, interState, useInCompany, projectSiteId,
+    date, billNo, invoiceNo, spSelection, gstType, interState, useInCompany, projectSiteId,
     selectedLedgerIds, partyName, partyAddress, shipToName, shipToAddress, attenTo, stateCode,
-    refNo, refDate, subject, lineItems, chargeInputs, recBy, dueDays, isRoundOff,
-    transportBy, vehicleNo, lrNo, note, salesLedgerName, salesmanName,
+    refNo, refDate, orderNo, orderDate, subject, lineItems, chargeInputs, recBy, dueDays, isRoundOff,
+    salesLedger, purchaseLedger, salesman, tncList, footerNotes,
   });
   const draftBaseline = useRef<{ key: string; value: string } | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
@@ -860,7 +922,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
     // Build item details — only include non-zero sub-details
     const itemDetails = lineItems.map((li, idx) => ({
       id: 0, sessionId: "", invDetID: li.invDetID, invCode: li.invCode, sno: idx + 1,
-      item_ID: li.item_ID, sp_Code: spCode ?? 0,
+      item_ID: li.item_ID, sp_Code: li.stockPlaceId ?? spCode ?? 0,
       mfrItemName: li.mfrItemName, invType,
       std_Qty: li.std_Qty, conv_Qty: li.conv_Qty, conv_Unit: li.conv_Unit,
       std_Rate: li.std_Rate, conv_Rate: li.conv_Rate,
@@ -874,7 +936,8 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
       igstPercent: li.igstPercent, igstAmount: li.igstAmount,
       vehicleWeigth: li.vehicleWeigth, emptyBoxWeigth: li.emptyBoxWeigth,
       totalWeigth: li.totalWeigth, emptyBoxes: li.emptyBoxes, rackId: li.rackId,
-      invoiceItemSubDetail: buildStockSubDetail(li, invType).map((sd) => ({ ...sd, sessionId: "" })),
+      invoiceItemSubDetail: buildStockSubDetail(li, invType, fixedStockEffect ?? (choosesDirection ? li.stockDirection : undefined))
+        .map((sd) => ({ ...sd, sessionId: "" })),
       currentStck: li.currentStck, conversion: li.conversion || 1,
     }));
 
@@ -894,8 +957,9 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
         taxEffect: r.master.vatEffect ?? true,
       }));
 
-    const tnc = tncList.map((r) => ({ id: 0, sessionId: "", tncID: r.tncID }));
-    const footer = footerNotes.map((r) => ({ title: r.title, note: r.note }));
+    const tnc = [...new Set(tncList.map((r) => r.tncID).filter((id) => id > 0))]
+      .map((tncID) => ({ id: 0, sessionId: "", tncID }));
+    const footer = footerNotes.filter((r) => r.title.trim() || r.note.trim()).map((r) => ({ title: r.title, note: r.note }));
 
     const payload: Omit<InvoiceCreatePayload, "sessionId"> = {
       id: editInvCode ?? 0,
@@ -914,11 +978,11 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
       profit,
       recBy,
       billType: 0, // TODO: add UI field if needed
-      salesLedger: 0, // TODO: add UI field if needed
-      purchaseLedger: 0, // TODO: add UI field if needed
+      salesLedger,
+      purchaseLedger,
       taxableType: gstType, 
       roundedBill: isRoundOff,
-      salesman: null,
+      salesman: salesman.trim() || null,
       isSalesAllowed: true,
       refNo,
       refDate: refDate ? new Date(refDate).toISOString() : null,
@@ -978,6 +1042,16 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
   const ledgerId = selectedLedgerIds[0] ?? 0;
   const ledgerName = selectedLedgers[0]?.name ?? "";
+  const postingLedgerId = supplierSide ? purchaseLedger : salesLedger;
+  const postingGroup = supplierSide ? /^purchase\b/i : /^sales\b/i;
+  const postingLedgers = allLedgers.filter((ledger) =>
+    postingGroup.test(ledger.group?.trim() ?? "") || ledger.ledger_id === postingLedgerId);
+  const transportDetails = [
+    ["Transport by", editStr(editDetail?.transportBy)],
+    ["Vehicle no.", editStr(editDetail?.vehicleNo)],
+    ["L.R. no.", editStr(editDetail?.lrNo)],
+    ["Note", editStr(editDetail?.note)],
+  ].filter(([, value]) => value);
   const savedInvoice = editInvCode && editDetail?.ledger_ID && editDetail.bill_No && editDetail.date
     ? {
         id: editInvCode, invType, ledgerId: editDetail.ledger_ID,
@@ -1141,22 +1215,36 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                 <div className="grid items-end gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
                   <div className="space-y-1.5">
                     <Label htmlFor="invoice-ref-no">Ref No.</Label>
-                    <div className="flex items-center gap-2">
-                      <Input id="invoice-ref-no" value={refNo} className="h-11" onChange={(e) => {
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input id="invoice-ref-no" value={refNo} className="h-11 min-w-24 flex-1" aria-keyshortcuts="Control+Enter"
+                        onKeyDown={(event) => openFieldAction(event, "invoice-find-reference")} onChange={(e) => {
                         setRefNo(e.target.value);
                         if (!e.target.value) setRefDate("");
                       }} />
-                      <InvoiceReferenceButton ledgerId={ledgerId} partyName={ledgerName} refNo={refNo}
-                        purchaseSide={supplierSide} editId={editInvCode} invType={invType}
-                        onSelect={(number, sourceDate) => {
+                      <InvoiceReferenceButton triggerId="invoice-find-reference" ledgerId={ledgerId} partyName={ledgerName} refNo={refNo}
+                        purchaseSide={supplierSide} editId={editInvCode} invType={invType} allowItems={invType === 1 || invType === 9}
+                        onSelect={(number, sourceDate, items) => {
                           setRefNo(number);
                           setRefDate(editDate(sourceDate));
+                          if (items?.length) {
+                            const copied = items.map((item) => copyReferenceLine(item, interState));
+                            setLineItems((current) => [...current, ...copied]);
+                            setActiveRow(copied[0].tempId);
+                          }
                         }} />
                     </div>
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="invoice-ref-date">Ref Date</Label>
                     <Input id="invoice-ref-date" type="date" value={refDate} className="h-11" onChange={(e) => setRefDate(e.target.value)} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="invoice-order-no">Order no.</Label>
+                    <Input id="invoice-order-no" value={orderNo} onChange={(event) => setOrderNo(event.target.value)} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="invoice-order-date">Order date</Label>
+                    <Input id="invoice-order-date" type="date" value={orderDate} onChange={(event) => setOrderDate(event.target.value)} />
                   </div>
                 </div>
               </div>
@@ -1201,9 +1289,15 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                     const itemErrorId = errors.itemPicked && li.item_ID <= 0 ? "item-error-" + li.tempId : undefined;
                     const qtyErrorId = errors.itemQty && li.std_Qty <= 0 ? "qty-error-" + li.tempId : undefined;
                     const itemLabel = li.itemName || "item " + (idx + 1);
+                    const isActive = activeLine?.tempId === li.tempId;
+                    const usesConversion = li.conv_Unit > 0;
+                    const factor = usesConversion && li.conversion > 0 ? li.conversion : 1;
                     return (
                       <Collapsible key={li.tempId} asChild open={expanded}
-                        onOpenChange={(open) => setDetailsRow(open ? li.tempId : null)}>
+                        onOpenChange={(open) => {
+                          setDetailsRow(open ? li.tempId : null);
+                          if (open) setActiveRow(li.tempId);
+                        }}>
                         <li className={cn("px-4 py-3 sm:px-6", activeLine?.tempId === li.tempId && "bg-primary/5")}
                           onClick={() => setActiveRow(li.tempId)}>
                           <div className={cn("grid grid-cols-3 items-start gap-3", itemRowColumns)}>
@@ -1217,20 +1311,24 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                             </div>
                             <div className="min-w-0">
                               <Label htmlFor={"qty-" + li.tempId} className="mb-1 text-xs text-muted-foreground">
-                                Qty{li.unitName ? " (" + li.unitName + ")" : ""}
+                                Qty{usesConversion ? " (converted)" : li.unitName ? " (" + li.unitName + ")" : ""}
                               </Label>
-                              <Input id={"qty-" + li.tempId} type="number" min={0} step="any" value={li.std_Qty || ""}
+                              <Input id={"qty-" + li.tempId} type="number" min={0} step="any" value={(usesConversion ? li.conv_Qty : li.std_Qty) || ""}
                                 aria-label={"Quantity for " + itemLabel} aria-invalid={!!qtyErrorId || undefined}
+                                aria-keyshortcuts="Control+Enter" onKeyDown={(event) => openFieldAction(event, "check-stock-" + li.tempId)}
                                 aria-describedby={qtyErrorId} onFocus={() => setActiveRow(li.tempId)}
-                                onChange={(event) => updateLineItem(li.tempId, { std_Qty: parseFloat(event.target.value) || 0 })}
+                                onChange={(event) => updateLineItem(li.tempId, { std_Qty: decimal((parseFloat(event.target.value) || 0) * factor) })}
                                 className="h-11 px-2 text-right tabular-nums md:h-9" />
                               {qtyErrorId && <p id={qtyErrorId} className="mt-1 text-xs text-destructive">Enter a quantity above zero.</p>}
                             </div>
                             <div className="min-w-0">
                               <Label htmlFor={"rate-" + li.tempId} className="mb-1 text-xs text-muted-foreground">Rate</Label>
-                              <Input id={"rate-" + li.tempId} type="number" min={0} step="any" value={li.std_Rate || ""}
+                              <Input id={"rate-" + li.tempId} type="number" min={0} step="any" value={(usesConversion ? li.conv_Rate : li.std_Rate) || ""}
                                 aria-label={"Rate for " + itemLabel}
-                                onChange={(event) => updateLineItem(li.tempId, { std_Rate: parseFloat(event.target.value) || 0 })}
+                                onFocus={() => setActiveRow(li.tempId)}
+                                aria-keyshortcuts={stockMovement ? undefined : "Control+Enter"}
+                                onKeyDown={(event) => openFieldAction(event, "past-rates-" + li.tempId)}
+                                onChange={(event) => updateLineItem(li.tempId, { std_Rate: decimal((parseFloat(event.target.value) || 0) / factor) })}
                                 className="h-11 px-2 text-right tabular-nums md:h-9" />
                             </div>
                             <div className="min-w-0">
@@ -1241,8 +1339,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                               <CollapsibleTrigger asChild>
                                 <Button type="button" variant="ghost" size="sm" className="h-9 px-2">
                                   <ChevronDown className={cn("size-4 transition-transform", expanded && "rotate-180")} />
-                                  <span className="md:hidden">Tax & discounts</span>
-                                  <span className="hidden md:inline">Details</span>
+                                  Details
                                 </Button>
                               </CollapsibleTrigger>
                               <Button type="button" variant="ghost" size="icon" className="size-9 text-muted-foreground hover:text-destructive"
@@ -1251,7 +1348,85 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                               </Button>
                             </div>
                           </div>
+                          {isActive && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+                            <Button id={"check-stock-" + li.tempId} type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-8"
+                              disabled={!li.item_ID || !selectedStockPlace || stock.isFetching}
+                              onClick={() => {
+                                if (li.tempId === activeRow) void stock.refetch();
+                                else setActiveRow(li.tempId);
+                              }}>Check stock</Button>
+                            {!stockMovement && <RateHistoryButton ledgerId={ledgerId} itemId={li.item_ID} itemName={itemLabel}
+                              partyName={ledgerName} date={date} purchaseSide={supplierSide} editId={editInvCode} invType={invType}
+                              triggerId={"past-rates-" + li.tempId}
+                              className="h-11 sm:h-8" onApply={(rate) => updateLineItem(li.tempId, { std_Rate: rate })} />}
+                            <span aria-live="polite" className="text-xs text-muted-foreground">
+                              {selectedStockPlace && <>{selectedStockPlace.name} stock <strong className="text-foreground">
+                                {currentStock != null ? currentStock.toFixed(2) : stock.isFetching ? "Checking…" : stock.isError ? "Unavailable" : "—"}
+                              </strong></>}
+                            </span>
+                            {li.hsnNo && <span className="text-xs text-muted-foreground">HSN/SAC {li.hsnNo}</span>}
+                            {stock.data?.ordered != null && <span className="text-xs text-muted-foreground">Ordered {stock.data.ordered}</span>}
+                            {stock.data?.blocked != null && <span className="text-xs text-muted-foreground">Blocked {stock.data.blocked}</span>}
+                            {stock.data?.reference != null && <span className="text-xs text-muted-foreground">Ref qty {stock.data.reference}</span>}
+                            {li.lastPurchaseRate != null && <span className="text-xs text-muted-foreground">Last purchase ₹{Number(li.lastPurchaseRate).toFixed(2)}</span>}
+                            {stockMovement && !editInvCode && currentStock != null && (fixedStockEffect || li.stockDirection) && <span className="text-xs text-muted-foreground">
+                              Projected stock <strong className="text-foreground">
+                                {(currentStock + lineItems.filter((line) => line.item_ID === li.item_ID &&
+                                  (line.stockPlaceId ?? spCode) === (li.stockPlaceId ?? spCode))
+                                  .reduce((total, line) => total + line.std_Qty * (fixedStockEffect ?? line.stockDirection ?? 0), 0)).toFixed(2)}
+                              </strong>
+                            </span>}
+                          </div>}
+                          {choosesDirection && <div className="mt-2 max-w-xs space-y-1">
+                            <Label htmlFor={"direction-" + li.tempId}>Stock change</Label>
+                            <Select value={li.stockDirection == null ? "" : String(li.stockDirection)}
+                              onValueChange={(value) => updateLineItem(li.tempId, { stockDirection: value === "1" ? 1 : -1 })}>
+                              <SelectTrigger id={"direction-" + li.tempId} aria-invalid={!!errors.stockEffect && !li.stockDirection}>
+                                <SelectValue placeholder="Choose add or remove" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="1">Add stock</SelectItem>
+                                <SelectItem value="-1">Remove stock</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>}
                           <CollapsibleContent className="mt-3 space-y-3 rounded-lg border bg-background p-3">
+                            <div className="grid gap-3 sm:grid-cols-2">
+                            <div className="space-y-1">
+                              <Label htmlFor={"stock-place-" + li.tempId} className="text-xs text-muted-foreground">Stock from</Label>
+                              <Select value={li.stockPlaceId == null ? "header" : String(li.stockPlaceId)}
+                                onValueChange={(value) => updateLineItem(li.tempId, { stockPlaceId: value === "header" ? null : Number(value), rackId: 0 })}>
+                                <SelectTrigger id={"stock-place-" + li.tempId} className="h-9 w-full"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="header">Invoice stock place</SelectItem>
+                                  {li.stockPlaceId != null && !stockPlaces.some((place) => place.sp_ID === li.stockPlaceId) &&
+                                    <SelectItem value={String(li.stockPlaceId)}>Saved stock place {li.stockPlaceId}</SelectItem>}
+                                  {stockPlaces.filter((place) => place.isStockPlace || place.sp_ID === li.stockPlaceId).map((place) => (
+                                    <SelectItem key={place.sp_ID} value={String(place.sp_ID)}>{place.name}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            {li.item_ID > 0 && <div className="space-y-1">
+                              <Label htmlFor={"line-unit-" + li.tempId} className="text-xs text-muted-foreground">Unit of measure</Label>
+                              <Select value={String(li.conv_Unit)} onValueChange={(value) => {
+                                const unit = availableUnits.find((row) => Number(row.convUnit) === Number(value));
+                                updateLineItem(li.tempId, { conv_Unit: Number(value), conversion: unit ? Number(unit.convQty) : 1 });
+                              }}>
+                                <SelectTrigger id={"line-unit-" + li.tempId} className="h-9 w-full"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="0">{li.unitName || editStr(unitMaster.data?.std_Unit) || "Standard unit"}</SelectItem>
+                                  {usesConversion && !availableUnits.some((unit) => Number(unit.convUnit) === li.conv_Unit)
+                                    && <SelectItem value={String(li.conv_Unit)}>Saved unit {li.conv_Unit}</SelectItem>}
+                                  {availableUnits.map((unit) => (
+                                    <SelectItem key={unit.convUnit} value={String(unit.convUnit)}>
+                                      {conversionUnitLabel(unit)} ({unit.convQty} standard)
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>}
+                            </div>
                             <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
                               {(["discount1", "discount2", "discount3"] as const).map((key, index) => (
                                 <div key={key} className="min-w-0 space-y-1">
@@ -1295,32 +1470,6 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                     );
                   })}
                 </ul>
-                {activeLine && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted/35 px-4 py-3 sm:px-6">
-                    <div className="min-w-0 space-y-1">
-                      <p className="truncate text-sm font-medium">{activeLine.itemName || "Select an item"}</p>
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                        <span aria-live="polite">Current stock <strong className="text-foreground">
-                          {stock.data != null ? stock.data.toFixed(2) : stock.isFetching ? "Checking…" : stock.isError ? "Unavailable" : "—"}
-                        </strong></span>
-                        {activeLine.hsnNo && <span>HSN/SAC <strong className="text-foreground">{activeLine.hsnNo}</strong></span>}
-                        {activeLine.lastPurchaseRate != null && (
-                          <span>Last purchase rate <strong className="text-foreground">{activeLine.lastPurchaseRate.toFixed(2)}</strong></span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <RateHistoryButton ledgerId={ledgerId} itemId={activeLine.item_ID} itemName={activeLine.itemName}
-                        partyName={ledgerName} date={date} purchaseSide={supplierSide} editId={editInvCode} invType={invType} />
-                      <Button type="button" variant="outline" className="h-11"
-                        disabled={!activeLine.item_ID || !selectedStockPlace || stock.isFetching}
-                        onClick={() => {
-                          if (activeLine.tempId === activeRow) void stock.refetch();
-                          else setActiveRow(activeLine.tempId);
-                        }}>Check stock</Button>
-                    </div>
-                  </div>
-                )}
               </CardContent>
             )}
           </Card>
@@ -1328,11 +1477,11 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
           {/* ─── Payment ───────────────────────────────────── */}
           <Card className="py-5">
             <CardHeader className="flex flex-row items-center justify-between gap-2">
-              <CardTitle className="text-base">Payment</CardTitle>
-              {savedInvoice && <InvoiceTransactionButton invoice={savedInvoice} />}
+              <CardTitle className="text-base">{stockMovement ? "Entry notes" : "Payment"}</CardTitle>
+              {!stockMovement && savedInvoice && <InvoiceTransactionButton invoice={savedInvoice} />}
             </CardHeader>
             <CardContent>
-              <div className="grid gap-4 sm:grid-cols-2">
+              {!stockMovement && <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="invoice-payment-mode">Rec. By{rules.some(({ id }) => id === "recBy") && " *"}</Label>
                   <Select value={recBy} onValueChange={setRecBy}>
@@ -1353,35 +1502,66 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                   <Input type="number" min={0} value={dueDays}
                     onChange={(e) => setDueDays(parseInt(e.target.value) || 0)} className="h-9" />
                 </div>
-              </div>
+              </div>}
               {bankInvoice && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <InvoiceBankLedger invoice={bankInvoice} />
                   <InvoiceTransactionButton invoice={bankInvoice} bankDetails className="border" />
                 </div>
               )}
-              <div className="mt-3 border-t pt-2">
-                <InvoiceDisclosure label="Transport & other details">
-                  <div className="grid gap-4 sm:grid-cols-3">
-                  <div className="space-y-1.5"><Label>Transport By</Label>
-                    <Input value={transportBy} onChange={(e) => setTransportBy(e.target.value)} className="h-9" /></div>
-                  <div className="space-y-1.5"><Label>Vehicle No</Label>
-                    <Input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} className="h-9" /></div>
-                  <div className="space-y-1.5"><Label>L R No</Label>
-                    <Input value={lrNo} onChange={(e) => setLrNo(e.target.value)} className="h-9" /></div>
-                  <div className="space-y-1.5 sm:col-span-3"><Label>Note</Label>
-                    <Input value={note} onChange={(e) => setNote(e.target.value)} className="h-9" /></div>
-                  <div className="space-y-1.5"><Label>Sales Ledger</Label>
-                    <Select value={salesLedgerName} onValueChange={setSalesLedgerName}>
-                      <SelectTrigger className="h-9 w-full"><SelectValue placeholder="Select" /></SelectTrigger>
-                      <SelectContent>{["GST Sales", "Sales", "Export Sales"].map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent>
-                    </Select></div>
-                  <div className="space-y-1.5"><Label>Salesman</Label>
-                    <Select value={salesmanName} onValueChange={setSalesmanName}>
-                      <SelectTrigger className="h-9 w-full"><SelectValue placeholder="Select" /></SelectTrigger>
-                      <SelectContent>{["Counter", "Field Sales"].map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}</SelectContent>
-                    </Select></div>
-                </div>
+              <div className="mt-3 space-y-2 border-t pt-2">
+                {!stockMovement && <InvoiceDisclosure label="Posting details">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="invoice-posting-ledger">{supplierSide ? "Purchase ledger" : "Sales ledger"}</Label>
+                      <Select value={String(postingLedgerId)} onValueChange={(value) => {
+                        if (supplierSide) setPurchaseLedger(Number(value));
+                        else setSalesLedger(Number(value));
+                      }}>
+                        <SelectTrigger id="invoice-posting-ledger" className="h-9 w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="0">Default</SelectItem>
+                          {postingLedgerId > 0 && !postingLedgers.some((ledger) => ledger.ledger_id === postingLedgerId) &&
+                            <SelectItem value={String(postingLedgerId)}>Saved ledger {postingLedgerId}</SelectItem>}
+                          {postingLedgers.map((ledger) => (
+                            <SelectItem key={ledger.ledger_id} value={String(ledger.ledger_id)}>{ledger.name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {!supplierSide && <div className="space-y-1.5">
+                      <Label htmlFor="invoice-salesman">Salesperson</Label>
+                      <Input id="invoice-salesman" value={salesman} onChange={(event) => setSalesman(event.target.value)} />
+                    </div>}
+                  </div>
+                </InvoiceDisclosure>}
+                {transportDetails.length > 0 && <InvoiceDisclosure label="Saved transport details">
+                  <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                    {transportDetails.map(([label, value]) => <div key={label}>
+                      <dt className="text-muted-foreground">{label}</dt><dd>{value}</dd>
+                    </div>)}
+                  </dl>
+                </InvoiceDisclosure>}
+                <InvoiceDisclosure label="Terms & footer notes">
+                  <div className="space-y-4">
+                    <div className="space-y-2">
+                      {tncList.map((row) => <div key={row.tempId} className="flex gap-2">
+                        <TncSearchCell value={row.tncID} onSelect={(term) => updateTnc(row.tempId, { tncID: term.tncID })} />
+                        <Button type="button" variant="ghost" size="icon" aria-label="Remove term" onClick={() => removeTnc(row.tempId)}><Trash2 /></Button>
+                      </div>)}
+                      <Button type="button" variant="outline" size="sm" onClick={addTnc}><Plus /> Add term</Button>
+                    </div>
+                    <div className="space-y-2">
+                      {footerNotes.map((row) => <div key={row.tempId} className="flex items-start gap-2">
+                        <div className="grid flex-1 gap-2 sm:grid-cols-2">
+                          <Input aria-label="Footer title" placeholder="Title" value={row.title} onChange={(event) => updateFooterNote(row.tempId, { title: event.target.value })} />
+                          <Input aria-label="Footer note" placeholder="Note" value={row.note} onChange={(event) => updateFooterNote(row.tempId, { note: event.target.value })} />
+                        </div>
+                        <Button type="button" variant="ghost" size="icon" aria-label="Remove footer note" onClick={() => removeFooterNote(row.tempId)}><Trash2 /></Button>
+                      </div>)}
+                      <Button type="button" variant="outline" size="sm" onClick={addFooterNote}><Plus /> Add footer note</Button>
+                    </div>
+                  </div>
                 </InvoiceDisclosure>
               </div>
             </CardContent>

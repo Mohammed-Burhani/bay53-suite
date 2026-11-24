@@ -1,7 +1,8 @@
 // ==================== Reports Service ====================
 // All report-related API calls
 
-import { apiClient, type ApiRequestOptions } from "./client";
+import { apiClient, ApiError, type ApiRequestOptions } from "./client";
+import { INVOICE_TYPE_OPTIONS } from "@/lib/constants/invoice-types";
 import type {
   Ledger,
   LedgerSearchPayload,
@@ -72,8 +73,21 @@ export const reportsService = {
     apiClient.post<InventoryReportItem[]>("/Report/InventoryReport", payload),
 
   // Invoice Type API
-  searchInvoiceTypes: async (payload: InvoiceTypeSearchPayload): Promise<InvoiceType[]> => {
-    return apiClient.post<InvoiceType[]>("/InvoiceType/Search", payload);
+  searchInvoiceTypes: async (payload: InvoiceTypeSearchPayload) => {
+    try {
+      const result = await apiClient.post<InvoiceType[] | { list: InvoiceType[] }>("/InvoiceType/Search", payload);
+      const types = Array.isArray(result) ? result : result.list;
+      const options = new Map(INVOICE_TYPE_OPTIONS.map((type) => [type.invTypeId, type]));
+      for (const type of types ?? []) {
+        const id = Number(type.invTypeId);
+        const name = type.typeName?.trim();
+        if (Number.isInteger(id) && id > 0 && name) options.set(id, { invTypeId: id, typeName: name });
+      }
+      return [...options.values()];
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return INVOICE_TYPE_OPTIONS;
+      throw error;
+    }
   },
 
   // Pending Items API

@@ -17,6 +17,7 @@ export type ItemListRow = Item & {
   is_BOM?: boolean;
   reOrderQty?: number | null;
   reOrderDays?: number | null;
+  rackLocationName?: string | null;
 };
 
 export interface ItemGetByIdPayload {
@@ -79,6 +80,7 @@ export interface ItemSaveBody {
   bom_Map: BomMapRow[];
   aliases: string;
   hsnNo: string;
+  rackLocationName: string;
   productType: number;
   category: string;
   sizes: string;
@@ -109,6 +111,7 @@ export interface ItemFormValues {
   itemGroup: string;
   barcode: string;
   hsnNo: string;
+  rackLocationName: string;
   vatPer: string;
   mrp: string;
   std_Sell_Rate: string;
@@ -135,6 +138,7 @@ export interface ItemFormValues {
   purchaseAccountLedgerID: number | null;
   description: string;
   bom_Map: BomFormRow[];
+  unit_Conv: UnitConv[];
 }
 
 export interface BomFormRow {
