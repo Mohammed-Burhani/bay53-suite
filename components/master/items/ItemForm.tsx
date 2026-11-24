@@ -46,7 +46,6 @@ import {
   PRODUCT_TYPE_OPTIONS,
   type ItemFormValues,
   type ItemListRow,
-  type UnitConv,
 } from "@/lib/types/item.types";
 
 const nonNegative = (label: string) =>
@@ -149,12 +148,15 @@ function ItemFormBody({ raw, items, onSuccess, onCancel }: BodyProps) {
     [items]
   );
 
-  const unitConv = useMemo<UnitConv[]>(() => {
-    const rows = raw?.unit_Conv ?? raw?.unitConv;
-    return Array.isArray(rows) ? (rows as UnitConv[]) : [];
-  }, [raw]);
-
   const handleSubmit = (values: ItemFormValues) => {
+    const units = values.unit_Conv.map((row) => Number(row.convUnit));
+    const conversionsChanged = JSON.stringify(values.unit_Conv) !== JSON.stringify(initialValues.unit_Conv);
+    if (conversionsChanged && (units.some((id) => !Number.isInteger(id) || id < 1) || new Set(units).size !== units.length ||
+      values.unit_Conv.some((row) => !Number.isFinite(Number(row.convQty)) || Number(row.convQty) <= 0 ||
+        !Number.isFinite(Number(row.convRate)) || Number(row.convRate) < 0))) {
+      toast.error("Enter a unique unit ID, a positive quantity and a non-negative rate for each conversion.");
+      return;
+    }
     const payload = buildItemPayload(values, raw);
     if (isEdit) {
       updateItem.mutate(payload, {
@@ -219,6 +221,9 @@ function ItemFormBody({ raw, items, onSuccess, onCancel }: BodyProps) {
                       ))}
                       <Row label="Barcode">
                         <Input {...field("barcode")} />
+                      </Row>
+                      <Row label="Rack location">
+                        <Input {...field("rackLocationName")} />
                       </Row>
                     </FieldGrid>
                   </Section>
@@ -411,32 +416,47 @@ function ItemFormBody({ raw, items, onSuccess, onCancel }: BodyProps) {
                   </Section>
                 )}
 
-                {/* ---------- Unit conversions (read-only) ---------- */}
-                {unitConv.length > 0 && (
                   <Section title="Unit Conversion">
+                    <p className="mb-2 text-xs text-muted-foreground">Use the unit ID from your ERP. Quantity is the number of standard units in one converted unit.</p>
+                    {values.unit_Conv.length > 0 && (
                     <div className="overflow-hidden rounded-md border">
                       <Table>
                         <TableHeader>
                           <TableRow>
-                            <TableHead>Conv Unit</TableHead>
+                            <TableHead>Unit ID</TableHead>
                             <TableHead className="text-right">Conv Qty</TableHead>
                             <TableHead className="text-right">Conv Rate</TableHead>
+                            <TableHead><span className="sr-only">Remove</span></TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {unitConv.map((c, i) => (
-                            <TableRow key={c.unit_Conv_ID ?? i}>
-                              <TableCell>{String(c.convUnit)}</TableCell>
-                              <TableCell className="text-right tabular-nums">{c.convQty}</TableCell>
-                              <TableCell className="text-right tabular-nums">{c.convRate}</TableCell>
+                          {values.unit_Conv.map((row, index) => (
+                            <TableRow key={row.unit_Conv_ID || `new-${index}`}>
+                              {(["convUnit", "convQty", "convRate"] as const).map((key, fieldIndex) => (
+                                <TableCell key={key}>
+                                  <Input type="number" min={fieldIndex === 0 ? 1 : 0} step={fieldIndex === 0 ? 1 : "any"}
+                                    aria-label={`${["Unit ID", "Conversion quantity", "Conversion rate"][fieldIndex]} ${index + 1}`}
+                                    value={row[key] || ""}
+                                    onChange={(event) => setFieldValue(`unit_Conv.${index}.${key}`, Number(event.target.value))} />
+                                </TableCell>
+                              ))}
+                              <TableCell>
+                                <Button type="button" variant="ghost" size="icon" aria-label={`Remove conversion ${index + 1}`}
+                                  onClick={() => setFieldValue("unit_Conv", values.unit_Conv.filter((_, i) => i !== index))}>
+                                  <Trash2 />
+                                </Button>
+                              </TableCell>
                             </TableRow>
                           ))}
                         </TableBody>
                       </Table>
                     </div>
-                    <p className="mt-2 text-xs text-muted-foreground">Existing conversions are kept as-is when you save.</p>
+                    )}
+                    <Button type="button" variant="outline" size="sm" className="mt-2"
+                      onClick={() => setFieldValue("unit_Conv", [...values.unit_Conv, {
+                        unit_Conv_ID: 0, item_Id: itemId ?? 0, convUnit: 0, convQty: 1, convRate: 0,
+                      }])}><Plus /> Add unit conversion</Button>
                   </Section>
-                )}
               </CardContent>
             </Card>
           </KeyboardForm>

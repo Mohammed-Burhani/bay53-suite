@@ -48,6 +48,9 @@ export const INVOICE_TYPE_VALIDATION_OVERRIDES: Record<number, TypeOverride> = {
   5: { disable: ["recBy"] }, // Sales Order
   6: { disable: ["recBy"] }, // Proforma Invoice
   8: { disable: ["recBy"] }, // Purchase Order
+  13: { disable: ["party", "recBy"] }, // Stock In
+  14: { disable: ["party", "recBy"] }, // Stock Out
+  15: { disable: ["party", "recBy"] }, // Stock Adjustment
   23: { disable: ["recBy", "stockPlace"] }, // Sales Enquiry
 };
 

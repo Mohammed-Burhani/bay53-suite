@@ -86,6 +86,7 @@ export function ItemDetailsSheet({ itemId, onClose, onEdit }: ItemDetailsSheetPr
               <Group title="Costing & Stock Levels">
                 <Field label="Costing On" value={COSTING_ON_OPTIONS.find((o) => o.value === values.costing_On)?.label ?? show(values.costing_On)} />
                 <Field label="Last Pur. Rate" value={show(values.last_Purchaserate)} />
+                <Field label="Rack location" value={show(values.rackLocationName)} />
                 <Field label="Avg. Pur. Rate" value={show(values.avg_Purchaserate)} />
                 <Field label="Min Qty" value={show(values.minimum_Qty)} />
                 <Field label="Max Qty" value={show(values.maximum_Qty)} />

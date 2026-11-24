@@ -80,7 +80,7 @@ import {
 
 interface InvoiceListTableProps {
   title: string;
-  invType: number; // Invoice type to filter (0 = all, 1 = sales, 2 = purchase, etc.)
+  invType: number; // Default invoice type for the search.
   showInvoiceTypeFilter?: boolean; // Whether to show the invoice type dropdown
   icon?: React.ElementType;
   iconColor?: string;
@@ -103,6 +103,9 @@ const EDIT_CREATE_PAGE: Record<number, string> = {
   8: "/erp/purchases/po/create", // Purchase Order
   9: "/erp/purchases/create", // Purchase Invoice
   10: "/erp/purchases/returns/create", // Purchase Return
+  13: "/erp/stock/in",
+  14: "/erp/stock/out",
+  15: "/erp/stock/adjustment",
   23: "/erp/sales/enquiry/create", // Sales Enquiry
 };
 
@@ -149,6 +152,7 @@ export function InvoiceListTable({
   
   // Ledger filter state
   const [selectedLedgerIds, setSelectedLedgerIds] = useState<number[]>([]);
+  const [appliedLedgerIds, setAppliedLedgerIds] = useState<number[]>([]);
   const [selectedLedgers, setSelectedLedgers] = useState<Array<{ ledger_id: number; name: string; group: string | null }>>([]);
 
   // Check if invoice number is entered (disables date filter)
@@ -162,7 +166,7 @@ export function InvoiceListTable({
   const { data: stockPlaces = [], isLoading: isLoadingStockPlaces } = useStockPlaces();
 
   // Fetch invoices mutation
-  const { mutate: searchInvoices, data: invoiceData, isPending: isLoadingInvoices } = useInvoiceSearch();
+  const { mutate: searchInvoices, data: invoiceData, variables: lastSearch, isPending: isLoadingInvoices } = useInvoiceSearch();
 
   const handleDateChange = (from: string | null, to: string | null) => {
     setCalculatedFromDate(from);
@@ -170,14 +174,8 @@ export function InvoiceListTable({
   };
 
   const handleSearch = () => {
-    // Get party name from selected ledgers
-    const partyName = selectedLedgers.length > 0 ? selectedLedgers[0].name : null;
-    
     // Parse invoice number (should be numeric)
     const parsedInvoiceNo = invoiceNo.trim() ? parseInt(invoiceNo.trim(), 10) : null;
-    
-    // Parse bill number (should be numeric)
-    const parsedBillNo = billNo.trim() ? parseInt(billNo.trim(), 10) : null;
     
     // If invoice number is entered, dates should be null
     const shouldUseDates = !isInvoiceNoEntered;
@@ -190,14 +188,17 @@ export function InvoiceListTable({
         fromDate: shouldUseDates ? calculatedFromDate : null,
         toDate: shouldUseDates ? calculatedToDate : null,
         invoiceNo: parsedInvoiceNo,
-        bill_No: parsedBillNo,
+        bill_No: billNo.trim() || null,
         spIds: selectedStockPlaceIds,
-        partyName: partyName,
-        itemName: itemName.trim() || null,
+        text: itemName.trim() || null,
       },
       {
         onSuccess: (data) => {
-          toast.success(`Loaded ${data.list.length} invoices`);
+          setAppliedLedgerIds(selectedLedgerIds);
+          const count = selectedLedgerIds.length
+            ? data.list.filter((invoice) => selectedLedgerIds.includes(Number(invoice.ledger_ID))).length
+            : data.list.length;
+          toast.success(`Loaded ${count} invoices`);
           setCurrentPage(1);
         },
         onError: (error) => {
@@ -224,6 +225,7 @@ export function InvoiceListTable({
     setBillNo("");
     setItemName("");
     setSelectedLedgerIds([]);
+    setAppliedLedgerIds([]);
     setSelectedLedgers([]);
     setSearchTerm("");
   };
@@ -234,6 +236,7 @@ export function InvoiceListTable({
     if (!invoices || invoices.length === 0) return [];
 
     return invoices.filter((inv) => {
+      if (appliedLedgerIds.length && !appliedLedgerIds.includes(Number(inv.ledger_ID))) return false;
       if (!searchTerm) return true;
       const search = searchTerm.toLowerCase();
       return (
@@ -247,7 +250,7 @@ export function InvoiceListTable({
         String(inv.invoiceNo ?? "").includes(search)
       );
     });
-  }, [invoiceData?.list, searchTerm]);
+  }, [invoiceData?.list, appliedLedgerIds, searchTerm]);
 
   // Calculate stats
   const totalAmount = filteredInvoices.reduce(
@@ -409,18 +412,8 @@ export function InvoiceListTable({
         onSuccess: () => {
           toast.success(`Invoice "${deleteTarget.bill_No}" deleted`);
           setDeleteTarget(null);
-          // Refresh the listing with current month dates
-          if (invoiceData) {
-            const now = new Date();
-            const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-            const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-            const fromDate = startOfMonth.toISOString().split('T')[0];
-            const toDate = endOfMonth.toISOString().split('T')[0];
-            
-            searchInvoices(
-              { pageSize: 0, pageNumber: 0, invType: selectedInvType, fromDate, toDate, invoiceNo: null, bill_No: null, spIds: [0], partyName: null, itemName: null },
-              { onError: () => toast.error("Failed to refresh list") }
-            );
+          if (lastSearch) {
+            searchInvoices(lastSearch, { onError: () => toast.error("Failed to refresh list") });
           }
         },
         onError: (error) => {
@@ -817,10 +810,9 @@ export function InvoiceListTable({
                         disabled={isLoadingTypes}
                       >
                         <SelectTrigger className="h-9 w-full">
-                          <SelectValue placeholder="All Types" />
+                          <SelectValue placeholder="Select invoice type" />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="0">All Types</SelectItem>
                           {invoiceTypes.map((type) => (
                             <SelectItem key={type.invTypeId} value={type.invTypeId.toString()}>
                               {type.typeName}

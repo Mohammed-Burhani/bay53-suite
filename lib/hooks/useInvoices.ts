@@ -14,11 +14,14 @@ import type { Tnc, ExtraCharge } from "@/lib/types/master.types";
 import type { StockPlace } from "@/lib/types/reports.types";
 import { recordActivity } from "@/lib/activity-log/recorder";
 import { invoiceDiff, invoiceSnapshot } from "@/lib/activity-log/invoice-changes";
+import { stockAtPlace, stockQuantities } from "@/lib/invoices/stock-quantities";
 import {
   invoiceReferences,
   linkedInvoiceTransactions,
   pastInvoiceRates,
+  purchaseReferenceTypes,
   reportDate,
+  salesReferenceTypes,
   type InvoiceTransactionContext,
 } from "@/lib/invoices/lookups";
 
@@ -74,12 +77,14 @@ export function useInvoiceReferences({
     enabled: !!sessionId && ledgerId > 0,
     queryFn: async ({ signal }) => {
       if (!sessionId) throw new Error("No session");
-      const { list } = await invoiceService.searchInvoices({
-        sessionId, invType: sourceType, bill_No: billNo || null,
+      const availableTypes = purchaseSide ? purchaseReferenceTypes : salesReferenceTypes;
+      const types = sourceType > 0 ? [sourceType] : availableTypes.map(({ id }) => id);
+      const responses = await Promise.all(types.map((type) => invoiceService.searchInvoices({
+        sessionId, invType: type, bill_No: billNo || null,
         fromDate, toDate, invoiceNo: null, spIds: [0],
         pageSize: 0, pageNumber: 0,
-      }, { signal });
-      return invoiceReferences(list, ledgerId, sourceType, purchaseSide, billNo, editId, invType);
+      }, { signal })));
+      return invoiceReferences(responses.flatMap(({ list }) => list ?? []), ledgerId, sourceType, purchaseSide, billNo, editId, invType);
     },
   });
 }
@@ -126,13 +131,7 @@ export function useInvoiceItemStock(
       const row = rows.find(({ itemid }) => Number(itemid) === itemId);
       if (!row) return null;
 
-      const placeKeys = [stockPlace.code, stockPlace.name].map((value) => value.trim().toLowerCase());
-      const placeColumn = Object.keys(row).find((key) => placeKeys.includes(key.trim().toLowerCase()));
-      // In this report spId 0 returns all places, so use the named location column.
-      const value = placeColumn ? row[placeColumn] : stockPlace.sp_ID !== 0 ? row.total : null;
-      if (value == null || String(value).trim() === "") return null;
-      const stock = Number(value);
-      return Number.isFinite(stock) ? stock : null;
+      return { current: stockAtPlace(row, stockPlace, true), ...stockQuantities(row) };
     },
   });
 }
@@ -154,9 +153,9 @@ export function useInvoices(filters: Omit<InvoiceSearchPayload, "sessionId">) {
 
   return useQuery({
     queryKey: ["invoices", sessionId, filters],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       if (!sessionId) throw new Error("No session");
-      return invoiceService.searchInvoices({ ...filters, sessionId });
+      return invoiceService.searchInvoices({ ...filters, sessionId }, { signal });
     },
     enabled: !!sessionId,
     staleTime: 2 * 60 * 1000, // Cache for 2 minutes
@@ -186,6 +185,18 @@ export function useInvoiceById(
     },
     enabled: !!sessionId && !!id && id > 0 && enabled,
     staleTime: 2 * 60 * 1000, // Cache for 2 minutes
+  });
+}
+
+export function useInvoiceMovementSetup(invType: number, enabled: boolean) {
+  const sessionId = auth.getSessionId();
+  return useQuery({
+    queryKey: ["invoice-movement-setup", sessionId, invType],
+    enabled: !!sessionId && enabled,
+    queryFn: ({ signal }) => {
+      if (!sessionId) throw new Error("No session");
+      return invoiceService.getSetupInfo({ id: 0, invType, sessionId, fromInvoice: true }, { signal });
+    },
   });
 }
 
@@ -329,7 +340,7 @@ export function useExtraChargeSearch(searchTerm: string = "") {
 
 // Hook for loading the full Extra Charge master list (no search term) — the
 // invoice form lists every charge up front and lets the user switch on the ones needed.
-export function useExtraCharges() {
+export function useExtraCharges(enabled = true) {
   const sessionId = auth.getSessionId();
 
   return useQuery<ExtraCharge[]>({
@@ -344,7 +355,7 @@ export function useExtraCharges() {
         lastModifiedDate: new Date().toISOString(),
       });
     },
-    enabled: !!sessionId,
+    enabled: !!sessionId && enabled,
     staleTime: 30 * 60 * 1000, // rarely changes
   });
 }
