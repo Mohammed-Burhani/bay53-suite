@@ -12,7 +12,6 @@ import type {
   InvoiceSetupInfoPayload,
   InvoiceSetupInfoResponse,
   PrintInvoicePayload,
-  PrintInvoiceResponse,
   InvoiceCreatePayload,
   InvoiceDeletePayload,
 } from "@/lib/types/invoice.types";
@@ -21,7 +20,10 @@ import type { Tnc, TncSearchPayload, ExtraCharge, ExtraChargeSearchPayload } fro
 export const invoiceService = {
   // Search invoices with filters
   searchInvoices: async (payload: InvoiceSearchPayload, opts?: ApiRequestOptions): Promise<InvoiceSearchResponse> => {
-    return apiClient.post<InvoiceSearchResponse>("/Invoice/Search", payload, opts);
+    return apiClient.post<InvoiceSearchResponse>("/Invoice/Search", {
+      text: null,
+      ...payload,
+    }, opts);
   },
 
   // Fetch a single invoice's full detail for the bill/preview view
@@ -94,7 +96,13 @@ export const invoiceService = {
   // POST /Tnc/Search — fetch list of Terms & Conditions for dropdown
   searchTnc: async (payload: TncSearchPayload): Promise<Tnc[]> => {
     const response = await apiClient.post<{ list: Tnc[] } | Tnc[]>("/Tnc/Search", payload);
-    return Array.isArray(response) ? response : (response.list || []);
+    const rows = Array.isArray(response) ? response : (response.list || []);
+    return rows.flatMap((row) => {
+      const tncID = Number(row.tncID ?? row.tncId ?? row.id);
+      const text = row.text ?? (typeof row.tncText === "string" ? row.tncText : null);
+      if (!Number.isInteger(tncID) || tncID <= 0) return [];
+      return [{ ...row, tncID, text, name: row.name || text || `Term ${tncID}` }];
+    });
   },
 
   // ==================== Extra Charge Master Search ====================

@@ -4,6 +4,8 @@ import { formatCurrency } from "@/lib/store";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
+import { Label } from "@/components/ui/label";
 import {
   Package,
   TrendingUp,
@@ -12,9 +14,7 @@ import {
   FileText,
   Users,
   ShoppingCart,
-  AlertCircle,
   Search,
-  Loader2,
 } from "lucide-react";
 import {
   BarChart,
@@ -24,415 +24,175 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
   LineChart,
   Line,
   Legend,
 } from "recharts";
-import { useCurrentStock, useLedgerOutstandingSummary } from "@/lib/hooks/useReports";
-import { useInvoiceSearch } from "@/lib/hooks/useInvoices";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { eachDayOfInterval, endOfMonth, format, parseISO } from "date-fns";
+import { useInvoices } from "@/lib/hooks/useInvoices";
+import { useInvoiceTypes } from "@/lib/hooks/useReports";
+import { INVOICE_TYPE_OPTIONS } from "@/lib/constants/invoice-types";
+import { reportsService } from "@/lib/api/reports.service";
 import { auth } from "@/lib/auth";
-import { useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
+import { useMemo, useState } from "react";
 import { LedgerSearchInput } from "@/components/reports/LedgerSearchInput";
 
-const COLORS = ["#6366f1", "#8b5cf6", "#a78bfa", "#c4b5fd", "#ddd6fe", "#ede9fe", "#f5f3ff", "#818cf8"];
+const PARTY_GROUPS = [17, 16]; // Debtors, Creditors
+const STALE_TIME = 5 * 60 * 1000;
+const COMPACT_AMOUNT = new Intl.NumberFormat("en-IN", { notation: "compact" });
+const STOCK_QUANTITY = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 });
 
-const CACHE_KEY_STOCK = "dashboard_stock_cache";
-const CACHE_KEY_INVOICES = "dashboard_invoices_cache";
-const CACHE_KEY_LEDGER = "dashboard_ledger_cache";
-const CACHE_DURATION = 5 * 60 * 1000; // 5 min
-
-const LOADING_MESSAGES = [
-  "Gathering inventory data...",
-  "Fetching invoice records...",
-  "Analyzing stock levels...",
-  "Calculating ledger balances...",
-  "Crunching the numbers...",
-  "Almost there...",
-];
-
-const MESSAGE_DURATION = 2500; // 2.5s per message
-
-interface CachedData {
-  data: any[];
-  timestamp: number;
-}
-
-function LoadingToast({ message, progress }: { message: string; progress: number }) {
-  return (
-    <div className="flex flex-col gap-2 min-w-[300px]">
-      <div className="flex items-center gap-3">
-        <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-        <span className="text-sm font-medium">{message}</span>
-      </div>
-      <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
-        <div
-          className="h-full bg-primary transition-all duration-300 ease-out"
-          style={{ width: `${progress}%` }}
-        />
-      </div>
-    </div>
-  );
+function numeric(value: number | string | null | undefined) {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : 0;
 }
 
 export default function DashboardPage() {
   const sessionId = auth.getSessionId();
-  const [cachedStockData, setCachedStockData] = useState<any[] | null>(null);
-  const [cachedInvoiceData, setCachedInvoiceData] = useState<any[] | null>(null);
-  const [cachedLedgerData, setCachedLedgerData] = useState<any[] | null>(null);
-  const [toastId, setToastId] = useState<string | number | undefined>();
-  const [messageIndex, setMessageIndex] = useState(0);
-  
-  // Ledger/Invoice analytics state
+  const [invoiceTypeId, setInvoiceTypeId] = useState(1);
+  const { data: invoiceTypes = INVOICE_TYPE_OPTIONS } = useInvoiceTypes();
+  const invoiceTypeOptions = invoiceTypes.map(({ invTypeId, typeName }) => ({
+    value: String(invTypeId), label: typeName,
+  }));
+  const invoiceTypeLabel = invoiceTypes.find((type) => type.invTypeId === invoiceTypeId)?.typeName ?? "Sales Invoice";
   const [selectedLedgerIds, setSelectedLedgerIds] = useState<number[]>([]);
   const [selectedLedgers, setSelectedLedgers] = useState<Array<{ ledger_id: number; name: string; group: string | null }>>([]);
-  
-  // Fetch data
-  const currentStockMutation = useCurrentStock();
-  const invoiceSearchMutation = useInvoiceSearch();
-  const ledgerOutstandingMutation = useLedgerOutstandingSummary();
+  const [appliedLedgerIds, setAppliedLedgerIds] = useState<number[]>([]);
 
-  // Load from cache on mount
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    
-    try {
-      const cachedStock = localStorage.getItem(CACHE_KEY_STOCK);
-      const cachedInvoices = localStorage.getItem(CACHE_KEY_INVOICES);
-      const cachedLedger = localStorage.getItem(CACHE_KEY_LEDGER);
-      
-      if (cachedStock) {
-        const { data, timestamp }: CachedData = JSON.parse(cachedStock);
-        if (Date.now() - timestamp < CACHE_DURATION && data?.length > 0) {
-          setCachedStockData(data);
-        }
-      }
-      
-      if (cachedInvoices) {
-        const { data, timestamp }: CachedData = JSON.parse(cachedInvoices);
-        if (Date.now() - timestamp < CACHE_DURATION && data?.length > 0) {
-          setCachedInvoiceData(data);
-        }
-      }
-      
-      if (cachedLedger) {
-        const { data, timestamp }: CachedData = JSON.parse(cachedLedger);
-        if (Date.now() - timestamp < CACHE_DURATION && data?.length > 0) {
-          setCachedLedgerData(data);
-        }
-      }
-    } catch (e) {
-      console.error("Cache read error:", e);
+  const monthKey = format(new Date(), "yyyy-MM");
+  const month = useMemo(() => {
+    const start = parseISO(`${monthKey}-01`);
+    const end = endOfMonth(start);
+    return { start, end, label: format(start, "MMMM yyyy") };
+  }, [monthKey]);
+  const fromDate = format(month.start, "dd/MM/yyyy HH:mm:ss");
+  const toDate = format(month.end, "dd/MM/yyyy HH:mm:ss");
+
+  const invoices = useInvoices({
+    pageSize: 0, pageNumber: 0, invType: invoiceTypeId, fromDate, toDate,
+    invoiceNo: null, bill_No: null, spIds: [0], text: null,
+  });
+  const stock = useQuery({
+    queryKey: ["dashboard-current-stock", sessionId],
+    enabled: !!sessionId,
+    staleTime: STALE_TIME,
+    queryFn: ({ signal }) => {
+      if (!sessionId) throw new Error("No session");
+      return reportsService.getCurrentStock({
+        sessionId, itemCode: null, name: null, size: null,
+        material: null, quality: null, brand: null, spId: 0,
+      }, { signal });
+    },
+  });
+  const [receivables, payables] = useQueries({
+    queries: PARTY_GROUPS.map((groupId) => ({
+      queryKey: ["dashboard-outstanding", sessionId, groupId, fromDate, toDate, appliedLedgerIds],
+      enabled: !!sessionId,
+      staleTime: STALE_TIME,
+      queryFn: () => {
+        if (!sessionId) throw new Error("No session");
+        return reportsService.getLedgerOutstandingSummary({
+          sessionId, groupId, ledgers: appliedLedgerIds, fromDate, toDate,
+        });
+      },
+    })),
+  });
+
+  const filtered = appliedLedgerIds.length > 0;
+  const ledgerSelectionChanged = selectedLedgerIds.length !== appliedLedgerIds.length ||
+    selectedLedgerIds.some((id) => !appliedLedgerIds.includes(id));
+  const invoiceMetrics = useMemo(() => {
+    const byDay = new Map(eachDayOfInterval(month).map((date) => [
+      format(date, "yyyy-MM-dd"), { date: format(date, "d MMM"), count: 0, amount: 0 },
+    ]));
+    let count = 0;
+    let amount = 0;
+    for (const invoice of invoices.data?.list ?? []) {
+      if (Number(invoice.inv_Type) !== invoiceTypeId ||
+        (filtered && !appliedLedgerIds.includes(Number(invoice.ledger_ID)))) continue;
+      const day = byDay.get(invoice.date?.slice(0, 10));
+      if (!day) continue;
+
+      const value = numeric(invoice.grandTotal);
+      day.count++;
+      day.amount += value;
+      count++;
+      amount += value;
     }
-  }, []);
+    return { count, amount, trend: Array.from(byDay.values()) };
+  }, [appliedLedgerIds, filtered, invoices.data, invoiceTypeId, month]);
 
-  // Don't auto-fetch on mount - user must select ledgers first
-  // Stock data can still auto-fetch
-  // useEffect(() => {
-  //   if (sessionId && !currentStockMutation.data && !cachedStockData && !toastId) {
-  //     // Show custom toast with progress
-  //     const id = toast.custom(
-  //       () => (
-  //         <div className="pointer-events-auto flex w-full max-w-md rounded-xl border border-border/50 bg-background/80 p-4 shadow-lg backdrop-blur-xl backdrop-saturate-150">
-  //           <LoadingToast message={LOADING_MESSAGES[0]} progress={0} />
-  //         </div>
-  //       ),
-  //       { duration: Infinity }
-  //     );
-  //     setToastId(id);
-  //     setMessageIndex(0);
-      
-  //     // Fetch stock data
-  //     currentStockMutation.mutate({
-  //       itemCode: null,
-  //       name: null,
-  //       size: null,
-  //       material: null,
-  //       quality: null,
-  //       brand: null,
-  //       spId: 0,
-  //     });
-  //   }
-  //   // eslint-disable-next-line react-hooks/exhaustive-deps
-  // }, [sessionId, cachedStockData]);
+  const totalReceivables = (receivables.data ?? [])
+    .filter((entry) => entry.DrCr?.trim().toLowerCase() === "dr")
+    .reduce((total, entry) => total + Math.abs(numeric(entry["Pending Amount"])), 0);
+  const totalPayables = (payables.data ?? [])
+    .filter((entry) => entry.DrCr?.trim().toLowerCase() === "cr")
+    .reduce((total, entry) => total + Math.abs(numeric(entry["Pending Amount"])), 0);
 
-  // Rotate loading messages + update progress
-  useEffect(() => {
-    if (!currentStockMutation.isPending || !toastId) return;
-    
-    const interval = setInterval(() => {
-      setMessageIndex((prev) => {
-        const next = (prev + 1) % LOADING_MESSAGES.length;
-        const newProgress = ((next + 1) / LOADING_MESSAGES.length) * 100;
-        
-        toast.custom(
-          () => (
-            <div className="pointer-events-auto flex w-full max-w-md rounded-xl border border-border/50 bg-background/80 p-4 shadow-lg backdrop-blur-xl backdrop-saturate-150">
-              <LoadingToast message={LOADING_MESSAGES[next]} progress={newProgress} />
-            </div>
-          ),
-          { id: toastId, duration: Infinity }
-        );
-        
-        return next;
-      });
-    }, MESSAGE_DURATION);
-    
-    return () => clearInterval(interval);
-  }, [currentStockMutation.isPending, toastId]);
-
-  // Cache stock data when loaded + dismiss toast
-  useEffect(() => {
-    if (currentStockMutation.data) {
-      try {
-        localStorage.setItem(CACHE_KEY_STOCK, JSON.stringify({
-          data: currentStockMutation.data,
-          timestamp: Date.now(),
-        }));
-        
-        setCachedStockData(currentStockMutation.data);
-        
-        if (toastId) {
-          toast.dismiss(toastId);
-          setToastId(undefined);
-          toast.success("Stock data loaded!", { duration: 2000 });
-        }
-      } catch (e) {
-        console.error("Cache write error:", e);
-        if (toastId) {
-          toast.dismiss(toastId);
-          setToastId(undefined);
-        }
-      }
-    }
-  }, [currentStockMutation.data, toastId]);
-
-  // Cache invoice data when loaded
-  useEffect(() => {
-    if (invoiceSearchMutation.data) {
-      try {
-        localStorage.setItem(CACHE_KEY_INVOICES, JSON.stringify({
-          data: invoiceSearchMutation.data.list,
-          timestamp: Date.now(),
-        }));
-        setCachedInvoiceData(invoiceSearchMutation.data.list);
-      } catch (e) {
-        console.error("Cache write error:", e);
-      }
-    }
-  }, [invoiceSearchMutation.data]);
-
-  // Cache ledger data when loaded
-  useEffect(() => {
-    if (ledgerOutstandingMutation.data) {
-      try {
-        localStorage.setItem(CACHE_KEY_LEDGER, JSON.stringify({
-          data: ledgerOutstandingMutation.data,
-          timestamp: Date.now(),
-        }));
-        setCachedLedgerData(ledgerOutstandingMutation.data);
-      } catch (e) {
-        console.error("Cache write error:", e);
-      }
-    }
-  }, [ledgerOutstandingMutation.data]);
-
-  // Handler to generate ledger/invoice analytics
-  const handleGenerateAnalytics = () => {
-    if (selectedLedgerIds.length === 0) {
-      toast.error("Please select at least one ledger");
-      return;
-    }
-
-    // Fetch last 30 days invoices with selected ledgers
-    const today = new Date();
-    const thirtyDaysAgo = new Date(today);
-    thirtyDaysAgo.setDate(today.getDate() - 30);
-    
-    invoiceSearchMutation.mutate({
-      pageSize: 0,
-      pageNumber: 0,
-      invType: 1,
-      fromDate: thirtyDaysAgo.toLocaleDateString('en-GB', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      }).replace(/\//g, '/').replace(',', ''),
-      toDate: today.toLocaleDateString('en-GB', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      }).replace(/\//g, '/').replace(',', ''),
-      invoiceNo: null,
-      bill_No: null,
-      spIds: [0], // Pass 0 in spId array
-      partyName: selectedLedgers.length > 0 ? selectedLedgers[0].name : null,
-      itemName: null,
-    });
-
-    // Fetch ledger outstanding summary for selected ledgers
-    ledgerOutstandingMutation.mutate({
-      groupId: 16,
-      ledgers: selectedLedgerIds,
-      fromDate: null,
-      toDate: null,
-    });
-  };
-
-  const currentStockData = useMemo(() => 
-    cachedStockData || currentStockMutation.data || [], 
-    [cachedStockData, currentStockMutation.data]
-  );
-  
-  const invoiceData = useMemo(() => 
-    cachedInvoiceData || invoiceSearchMutation.data?.list || [], 
-    [cachedInvoiceData, invoiceSearchMutation.data]
-  );
-  
-  const ledgerData = useMemo(() => 
-    cachedLedgerData || ledgerOutstandingMutation.data || [], 
-    [cachedLedgerData, ledgerOutstandingMutation.data]
-  );
-
-  // Calculate metrics from real data
   const metrics = useMemo(() => {
-    // Stock metrics
-    const totalItems = currentStockData.length;
-    const totalStockValue = currentStockData.reduce((sum, item) => 
-      sum + (item.total * item.stdSellRate), 0
-    );
-    
-    const materialMap = new Map<string, number>();
-    currentStockData.forEach(item => {
-      const mat = item.material || 'Other';
-      materialMap.set(mat, (materialMap.get(mat) || 0) + item.total);
-    });
-
-    const brandMap = new Map<string, number>();
-    currentStockData.forEach(item => {
-      const brand = item.brand || 'No Brand';
-      brandMap.set(brand, (brandMap.get(brand) || 0) + item.total);
-    });
-    
-    // Invoice metrics
-    const totalInvoices = invoiceData.length;
-    const totalInvoiceAmount = invoiceData.reduce((sum, inv) => sum + (inv.amount || 0), 0);
-    
-    // Group invoices by date for trend
-    const invoicesByDate = new Map<string, { count: number; amount: number }>();
-    invoiceData.forEach(inv => {
-      const date = new Date(inv.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-      const existing = invoicesByDate.get(date) || { count: 0, amount: 0 };
-      invoicesByDate.set(date, {
-        count: existing.count + 1,
-        amount: existing.amount + (inv.amount || 0),
-      });
-    });
-    
-    // Ledger metrics
-    const totalReceivables = ledgerData
-      .filter(l => l.DrCr === 'Dr')
-      .reduce((sum, l) => sum + (l["Pending Amount"] || 0), 0);
-    
-    const totalPayables = ledgerData
-      .filter(l => l.DrCr === 'Cr')
-      .reduce((sum, l) => sum + (l["Pending Amount"] || 0), 0);
-    
-    const topReceivables = [...ledgerData]
-      .filter(l => l.DrCr === 'Dr')
-      .sort((a, b) => (b["Pending Amount"] || 0) - (a["Pending Amount"] || 0))
-      .slice(0, 5);
-    
-    const topPayables = [...ledgerData]
-      .filter(l => l.DrCr === 'Cr')
-      .sort((a, b) => (b["Pending Amount"] || 0) - (a["Pending Amount"] || 0))
-      .slice(0, 5);
+    const stockItems = (stock.data ?? []).map((item) => ({
+      name: item.itename,
+      brand: item.brand?.trim() || "No brand",
+      material: String(item.material || item.type || "").trim() || "Other",
+      quantity: numeric(item.total),
+      value: numeric(item.total) * numeric(item.stdSellRate),
+    }));
+    const materials = new Map<string, number>();
+    const brands = new Map<string, number>();
+    for (const item of stockItems) {
+      materials.set(item.material, (materials.get(item.material) ?? 0) + item.quantity);
+      brands.set(item.brand, (brands.get(item.brand) ?? 0) + item.quantity);
+    }
 
     return {
-      totalItems,
-      totalStockValue,
-      materialCount: materialMap.size,
-      brandCount: brandMap.size,
-      totalInvoices,
-      totalInvoiceAmount,
-      totalReceivables,
-      totalPayables,
-      materialBreakdown: Array.from(materialMap.entries())
-        .sort((a, b) => b[1] - a[1])
-        .map(([material, quantity]) => ({
-          material,
-          quantity,
-        })),
-      brandBreakdown: Array.from(brandMap.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 8)
-        .map(([brand, quantity]) => ({
-          brand,
-          quantity,
-        })),
-      invoiceTrend: Array.from(invoicesByDate.entries())
-        .map(([date, data]) => ({
-          date,
-          count: data.count,
-          amount: data.amount,
-        }))
-        .slice(-14), // Last 14 days
-      topReceivables,
-      topPayables,
+      totalItems: stockItems.length,
+      totalStockValue: stockItems.reduce((sum, item) => sum + item.value, 0),
+      materialCount: materials.size,
+      brandCount: brands.size,
+      materialBreakdown: Array.from(materials, ([material, quantity]) => ({ material, quantity }))
+        .filter(({ quantity }) => quantity > 0).sort((a, b) => b.quantity - a.quantity),
+      brandBreakdown: Array.from(brands, ([brand, quantity]) => ({ brand, quantity }))
+        .sort((a, b) => b.quantity - a.quantity).slice(0, 8),
+      topItemsByValue: stockItems.sort((a, b) => b.value - a.value).slice(0, 5),
     };
-  }, [currentStockData, invoiceData, ledgerData]);
+  }, [stock.data]);
 
-  // Top items by stock value
-  const topItemsByValue = useMemo(() => {
-    return [...currentStockData]
-      .map(item => ({
-        name: item.itename,
-        value: item.total * item.stdSellRate,
-        quantity: item.total,
-      }))
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 5);
-  }, [currentStockData]);
-
-  const isLoading = 
-    (currentStockMutation.isPending && !currentStockMutation.data && !cachedStockData) ||
-    (invoiceSearchMutation.isPending && !invoiceSearchMutation.data && !cachedInvoiceData) ||
-    (ledgerOutstandingMutation.isPending && !ledgerOutstandingMutation.data && !cachedLedgerData);
-
+  const balancesFailed = (!receivables.data && receivables.isError) || (!payables.data && payables.isError);
+  const invoiceFailed = !invoices.data && invoices.isError;
+  const stockFailed = !stock.data && stock.isError;
+  const stockLoading = stock.isLoading;
+  const stockValue = (value: string) => stockFailed ? "—" : value;
   return (
     <div className="flex flex-col gap-6 p-6">
       {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
-        <p className="text-sm text-muted-foreground">
-          Welcome back! Here&apos;s your business overview.
-        </p>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
+          <p className="text-sm text-muted-foreground">
+            {month.label} · {filtered ? `${appliedLedgerIds.length} selected ledgers` : "All ledgers"}
+          </p>
+        </div>
+        <div className="space-y-1.5 sm:w-64">
+          <Label htmlFor="dashboard-invoice-type">Invoice type</Label>
+          <Combobox
+            id="dashboard-invoice-type"
+            options={invoiceTypeOptions}
+            value={String(invoiceTypeId)}
+            onValueChange={(value) => { if (value) setInvoiceTypeId(Number(value)); }}
+            searchPlaceholder="Search invoice types…"
+            emptyText="No matching invoice types."
+          />
+        </div>
       </div>
 
       {/* Metric Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {isLoading ? (
-          <>
-            <MetricCardSkeleton />
-            <MetricCardSkeleton />
-            <MetricCardSkeleton />
-            <MetricCardSkeleton />
-          </>
-        ) : (
-          <>
             <MetricCard
               title="Total Invoices"
-              value={String(metrics.totalInvoices)}
-              subtitle="last 30 days"
+              value={invoiceFailed ? "—" : String(invoiceMetrics.count)}
+              subtitle={invoiceTypeLabel}
+              loading={invoices.isLoading}
               icon={<FileText className="h-5 w-5" />}
               iconBg="bg-blue-100"
               iconColor="text-blue-600"
@@ -440,8 +200,9 @@ export default function DashboardPage() {
             />
             <MetricCard
               title="Invoice Value"
-              value={formatCurrency(metrics.totalInvoiceAmount)}
-              subtitle="total sales & purchases"
+              value={invoiceFailed ? "—" : formatCurrency(invoiceMetrics.amount)}
+              subtitle={invoiceTypeLabel}
+              loading={invoices.isLoading}
               icon={<IndianRupee className="h-5 w-5" />}
               iconBg="bg-emerald-100"
               iconColor="text-emerald-600"
@@ -449,8 +210,9 @@ export default function DashboardPage() {
             />
             <MetricCard
               title="Receivables"
-              value={formatCurrency(metrics.totalReceivables)}
-              subtitle="pending from customers"
+              value={!receivables.data && receivables.isError ? "—" : formatCurrency(totalReceivables)}
+              subtitle="Customer closing balances"
+              loading={receivables.isLoading}
               icon={<Users className="h-5 w-5" />}
               iconBg="bg-orange-100"
               iconColor="text-orange-600"
@@ -458,22 +220,27 @@ export default function DashboardPage() {
             />
             <MetricCard
               title="Payables"
-              value={formatCurrency(metrics.totalPayables)}
-              subtitle="pending to suppliers"
+              value={!payables.data && payables.isError ? "—" : formatCurrency(totalPayables)}
+              subtitle="Supplier closing balances"
+              loading={payables.isLoading}
               icon={<ShoppingCart className="h-5 w-5" />}
               iconBg="bg-red-100"
               iconColor="text-red-600"
               borderColor="border-l-red-500"
             />
-          </>
-        )}
       </div>
+      {balancesFailed && (
+        <DashboardMessage retry={() => {
+          if (receivables.isError) void receivables.refetch();
+          if (payables.isError) void payables.refetch();
+        }}>Could not load all outstanding balances.</DashboardMessage>
+      )}
 
       {/* Ledger/Invoice Analytics Selector */}
       <Card className="border shadow-sm">
         <CardHeader className="border-b bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 pb-4">
           <CardTitle className="text-base font-semibold">Ledger & Invoice Analytics</CardTitle>
-          <p className="text-xs text-muted-foreground">Select ledgers to generate invoice and outstanding analytics</p>
+          <p className="text-xs text-muted-foreground">Filter this month’s invoices and balances by customer or supplier.</p>
         </CardHeader>
         <CardContent className="p-4">
           <div className="flex flex-col md:flex-row gap-3">
@@ -485,25 +252,25 @@ export default function DashboardPage() {
                 placeholder="Search and select ledgers..."
                 required={false}
                 multiSelect={true}
-                groups={[16, 17]} // Customers & Suppliers
+                groups={PARTY_GROUPS}
                 selectedLedgers={selectedLedgers}
                 onSelectedLedgersChange={setSelectedLedgers}
               />
             </div>
-            <div className="flex items-end">
+            <div className="flex flex-wrap items-end gap-2">
               <Button
-                onClick={handleGenerateAnalytics}
-                disabled={selectedLedgerIds.length === 0 || invoiceSearchMutation.isPending || ledgerOutstandingMutation.isPending}
+                onClick={() => setAppliedLedgerIds([...selectedLedgerIds].sort((a, b) => a - b))}
+                disabled={!ledgerSelectionChanged}
                 size="sm"
                 className="h-9"
               >
-                {(invoiceSearchMutation.isPending || ledgerOutstandingMutation.isPending) ? (
-                  <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                ) : (
-                  <Search className="h-3.5 w-3.5 mr-1.5" />
-                )}
-                Generate Report
+                <Search className="h-3.5 w-3.5" />
+                Apply filter
               </Button>
+              {(filtered || selectedLedgerIds.length > 0) && <Button size="sm" variant="outline" className="h-9"
+                onClick={() => { setSelectedLedgerIds([]); setSelectedLedgers([]); setAppliedLedgerIds([]); }}>
+                Show all
+              </Button>}
             </div>
           </div>
         </CardContent>
@@ -516,20 +283,28 @@ export default function DashboardPage() {
             <div className="rounded-lg bg-blue-100 p-1.5">
               <TrendingUp className="h-3.5 w-3.5 text-blue-600" />
             </div>
-            Invoice Trend (Last 14 Days)
+            {invoiceTypeLabel} Trend · {month.label}
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="h-[280px]">
-            {isLoading ? (
-              <Skeleton className="h-full w-full" />
+            {invoices.isLoading ? (
+              <Skeleton className="h-[280px] w-full" />
+            ) : invoiceFailed ? (
+              <DashboardMessage retry={() => void invoices.refetch()}>Could not load invoices for {month.label}.</DashboardMessage>
+            ) : invoiceMetrics.count === 0 ? (
+              <DashboardMessage>No invoices for {filtered ? "the selected ledgers in " : ""}{month.label}.</DashboardMessage>
             ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={metrics.invoiceTrend}>
+              <ResponsiveContainer width="100%" height={280}>
+                <LineChart data={invoiceMetrics.trend}>
                   <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                   <XAxis dataKey="date" fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis fontSize={12} tickLine={false} axisLine={false} />
+                  <YAxis yAxisId="count" allowDecimals={false} fontSize={12} tickLine={false} axisLine={false} />
+                  <YAxis yAxisId="amount" orientation="right" width={75} fontSize={12} tickLine={false} axisLine={false}
+                    tickFormatter={(value: number) => `₹${COMPACT_AMOUNT.format(value)}`} />
                   <Tooltip
+                    formatter={(value, name) => [
+                      name === "Amount" ? formatCurrency(Number(value)) : value, name,
+                    ]}
                     contentStyle={{
                       borderRadius: "8px",
                       border: "1px solid hsl(var(--border))",
@@ -537,18 +312,19 @@ export default function DashboardPage() {
                     }}
                   />
                   <Legend />
-                  <Line type="monotone" dataKey="count" stroke="#6366f1" name="Invoice Count" strokeWidth={2} />
-                  <Line type="monotone" dataKey="amount" stroke="#10b981" name="Amount" strokeWidth={2} />
+                  <Line yAxisId="count" type="monotone" dataKey="count" stroke="#6366f1" name="Invoice Count" strokeWidth={2} dot={false} />
+                  <Line yAxisId="amount" type="monotone" dataKey="amount" stroke="#10b981" name="Amount" strokeWidth={2} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
             )}
-          </div>
         </CardContent>
       </Card>
 
+      <h2 className="text-lg font-semibold">Current stock</h2>
+      {stockFailed && <DashboardMessage retry={() => void stock.refetch()}>Could not load current stock.</DashboardMessage>}
       {/* Stock Metrics Row */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {isLoading ? (
+        {stockLoading ? (
           <>
             <MetricCardSkeleton />
             <MetricCardSkeleton />
@@ -559,7 +335,7 @@ export default function DashboardPage() {
           <>
             <MetricCard
               title="Total Items"
-              value={String(metrics.totalItems)}
+              value={stockValue(String(metrics.totalItems))}
               subtitle="in inventory"
               icon={<Package className="h-5 w-5" />}
               iconBg="bg-violet-100"
@@ -568,7 +344,7 @@ export default function DashboardPage() {
             />
             <MetricCard
               title="Stock Value"
-              value={formatCurrency(metrics.totalStockValue)}
+              value={stockValue(formatCurrency(metrics.totalStockValue))}
               subtitle="total inventory value"
               icon={<IndianRupee className="h-5 w-5" />}
               iconBg="bg-emerald-100"
@@ -577,7 +353,7 @@ export default function DashboardPage() {
             />
             <MetricCard
               title="Materials"
-              value={String(metrics.materialCount)}
+              value={stockValue(String(metrics.materialCount))}
               subtitle="material types in stock"
               icon={<Warehouse className="h-5 w-5" />}
               iconBg="bg-indigo-100"
@@ -586,7 +362,7 @@ export default function DashboardPage() {
             />
             <MetricCard
               title="Brands"
-              value={String(metrics.brandCount)}
+              value={stockValue(String(metrics.brandCount))}
               subtitle="unique brands"
               icon={<TrendingUp className="h-5 w-5" />}
               iconBg="bg-amber-100"
@@ -596,7 +372,11 @@ export default function DashboardPage() {
           </>
         )}
       </div>
+      {!stockLoading && !stockFailed && !metrics.totalItems && (
+        <DashboardMessage>No current stock records were returned.</DashboardMessage>
+      )}
 
+      {(stockLoading || metrics.totalItems > 0) && <>
       {/* Charts Row */}
       <div className="grid gap-4 lg:grid-cols-7">
         {/* Brand Distribution */}
@@ -606,7 +386,7 @@ export default function DashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="h-[280px]">
-              {isLoading ? (
+              {stockLoading ? (
                 <div className="space-y-3">
                   <Skeleton className="h-[240px] w-full" />
                   <div className="flex gap-2">
@@ -648,62 +428,26 @@ export default function DashboardPage() {
             <CardTitle className="text-base font-semibold">Stock by Material</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="h-[200px]">
-              {isLoading ? (
-                <div className="space-y-3">
-                  <Skeleton className="h-[160px] w-full rounded-full mx-auto max-w-[160px]" />
-                  <div className="flex flex-wrap gap-2">
-                    <Skeleton className="h-4 w-20" />
-                    <Skeleton className="h-4 w-16" />
-                    <Skeleton className="h-4 w-24" />
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={metrics.materialBreakdown || []}
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={50}
-                        outerRadius={80}
-                        paddingAngle={2}
-                        dataKey="quantity"
-                        nameKey="material"
-                      >
-                        {(metrics.materialBreakdown || []).map((_, index) => (
-                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                        ))}
-                      </Pie>
-                      <Tooltip
-                        formatter={(value: number | undefined, name: string | undefined) => [
-                          `${value || 0} units`,
-                          name || "",
-                        ]}
-                        contentStyle={{
-                          borderRadius: "8px",
-                          border: "1px solid hsl(var(--border))",
-                          backgroundColor: "hsl(var(--card))",
-                          fontSize: "12px",
-                        }}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {(metrics.materialBreakdown || []).slice(0, 5).map((mat, i) => (
-                      <div key={mat.material} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <div
-                          className="h-2.5 w-2.5 rounded-full"
-                          style={{ backgroundColor: COLORS[i % COLORS.length] }}
-                        />
-                        {mat.material}
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
+            {stockLoading ? (
+              <Skeleton className="h-44 w-full" />
+            ) : metrics.materialBreakdown.length === 0 ? (
+              <DashboardMessage>No positive stock quantities by material.</DashboardMessage>
+            ) : (
+              <ul aria-label="Stock quantities by material" className="max-h-[280px] space-y-3 overflow-y-auto pr-2">
+                {metrics.materialBreakdown.map(({ material, quantity }) => (
+                  <li key={material} className="space-y-1.5">
+                    <div className="flex items-baseline justify-between gap-4 text-sm">
+                      <span className="min-w-0 break-words font-medium">{material}</span>
+                      <span className="shrink-0 tabular-nums text-muted-foreground">{STOCK_QUANTITY.format(quantity)} units</span>
+                    </div>
+                    <div aria-hidden="true" className="h-2.5 overflow-hidden rounded-full bg-muted">
+                      <div className="h-full min-w-px rounded-full bg-primary"
+                        style={{ width: `${quantity / metrics.materialBreakdown[0].quantity * 100}%` }} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -721,7 +465,7 @@ export default function DashboardPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            {isLoading ? (
+            {stockLoading ? (
               <div className="space-y-2">
                 {[...Array(5)].map((_, i) => (
                   <div key={i} className="flex items-center justify-between px-2 py-1.5">
@@ -736,7 +480,7 @@ export default function DashboardPage() {
               </div>
             ) : (
               <div className="space-y-2">
-                {topItemsByValue.map((item, i) => (
+                {metrics.topItemsByValue.map((item, i) => (
                   <div
                     key={i}
                     className="flex items-center justify-between rounded-md px-2 py-1.5 text-sm hover:bg-muted/30 transition-colors"
@@ -759,7 +503,7 @@ export default function DashboardPage() {
 
       {/* Quick Stats */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {isLoading ? (
+        {stockLoading ? (
           <>
             <QuickStatSkeleton />
             <QuickStatSkeleton />
@@ -799,6 +543,7 @@ export default function DashboardPage() {
           </>
         )}
       </div>
+      </>}
     </div>
   );
 }
@@ -811,6 +556,7 @@ function MetricCard({
   iconBg,
   iconColor,
   borderColor,
+  loading,
 }: {
   title: string;
   value: string;
@@ -819,7 +565,10 @@ function MetricCard({
   iconBg: string;
   iconColor: string;
   borderColor: string;
+  loading?: boolean;
 }) {
+  if (loading) return <MetricCardSkeleton />;
+
   return (
     <Card className={`card-hover border-l-4 ${borderColor} p-4!`}>
       <CardContent className="">
@@ -835,6 +584,15 @@ function MetricCard({
         <p className="mt-1 text-xs text-muted-foreground">{subtitle}</p>
       </CardContent>
     </Card>
+  );
+}
+
+function DashboardMessage({ children, retry }: { children: React.ReactNode; retry?: () => void }) {
+  return (
+    <div role={retry ? "alert" : "status"} className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+      {children}
+      {retry && <Button variant="outline" size="sm" onClick={retry}>Retry</Button>}
+    </div>
   );
 }
 

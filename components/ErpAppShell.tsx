@@ -98,6 +98,8 @@ const NAV_MODULES: NavModule[] = [
       { href: "/erp/master/items", label: "Items", icon: Package },
       { href: "/erp/master/groups", label: "Groups", icon: FolderTree },
       { href: "/erp/master/ledgers", label: "Ledgers", icon: BookUser },
+      { href: "/erp/master/stock-places", label: "Stock Places", icon: Package },
+      { href: "/erp/master/invoice-defaults", label: "Charges & Terms", icon: FileText },
     ],
   },
   {

@@ -5,14 +5,13 @@ export interface InvoiceSearchPayload {
   sessionId: string;
   pageSize: number;
   pageNumber: number;
-  invType: number; // 0 = All, specific type IDs for filtering
+  invType: number; // Use a specific invoice type ID.
   toDate: string | null; // "DD/MM/YYYY HH:mm:ss" or null
   fromDate: string | null; // "DD/MM/YYYY HH:mm:ss" or null
   invoiceNo: number | null;
-  bill_No: string | number | null;
+  bill_No: string | null;
   spIds: number[]; // Stock place IDs
-  partyName?: string | null;
-  itemName?: string | null;
+  text?: string | null;
 }
 
 export interface InvoiceSearchItem {
