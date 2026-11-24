@@ -10,14 +10,14 @@ import type { ItemSaveBody } from "@/lib/types/item.types";
 // reports' item dropdowns refresh too.
 
 export function useItemById(id: number | null) {
+  const sessionId = auth.getSessionId();
   return useQuery({
-    queryKey: ["item", id],
+    queryKey: ["item", id, sessionId],
     queryFn: () => {
-      const sessionId = auth.getSessionId();
       if (!sessionId) throw new Error("No session");
       return itemService.getById({ id: id as number, sessionId });
     },
-    enabled: typeof window !== "undefined" && !!auth.getSessionId() && !!id && id > 0,
+    enabled: !!sessionId && !!id && id > 0,
     staleTime: 0,
   });
 }

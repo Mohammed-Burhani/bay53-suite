@@ -15,7 +15,7 @@ export default function AllInvoicesPage() {
 
       <InvoiceListTable
         title="All Invoices"
-        invType={0} // 0 = All types
+        invType={1}
         showInvoiceTypeFilter={true} // Show the dropdown for filtering
         icon={FileText}
         iconColor="bg-indigo-500"

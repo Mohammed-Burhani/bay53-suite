@@ -11,8 +11,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { useInvoiceReferences, useInvoiceTransactions, usePastInvoiceRates } from "@/lib/hooks/useInvoices";
+import { useInvoiceById, useInvoiceReferences, useInvoiceTransactions, usePastInvoiceRates } from "@/lib/hooks/useInvoices";
 import { useLedgersByGroup } from "@/lib/hooks/useReports";
+import type { InvoiceItemDetail, InvoiceSearchItem } from "@/lib/types/invoice.types";
 import { invoiceBankPayments, ledgerInstrumentType, purchaseReferenceTypes, salesReferenceTypes, type InvoiceTransactionContext } from "@/lib/invoices/lookups";
 
 function displayDate(value: string | null | undefined) {
@@ -65,30 +66,32 @@ interface RateHistoryProps {
   editId?: number;
   invType: number;
   className?: string;
+  triggerId?: string;
+  onApply?: (rate: number) => void;
 }
 
-export function RateHistoryButton(props: RateHistoryProps) {
+export function RateHistoryButton({ onApply, ...props }: RateHistoryProps) {
   const [open, setOpen] = useState(false);
   const disabled = !props.ledgerId || !props.itemId;
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button type="button" variant="outline" className={`h-11 ${props.className ?? ""}`} disabled={disabled}
+        <Button id={props.triggerId} type="button" variant="outline" className={props.className ?? "h-11"} disabled={disabled}
           title={disabled ? "Select a party and item to see past rates" : undefined}>
           <History /> Past rates
         </Button>
       </DialogTrigger>
       {open && (
         <LookupContent title="Past rates" description={`${props.itemName} · ${props.partyName}`}>
-          <RateHistory {...props} />
+          <RateHistory {...props} onApply={onApply && ((rate) => { onApply(rate); setOpen(false); })} />
         </LookupContent>
       )}
     </Dialog>
   );
 }
 
-function RateHistory({ ledgerId, itemId, date, purchaseSide, editId, invType }: RateHistoryProps) {
-  const toDate = date || format(new Date(), "yyyy-MM-dd");
+function RateHistory({ ledgerId, itemId, date, purchaseSide, editId, invType, onApply }: RateHistoryProps) {
+  const [toDate, setToDate] = useState(date || format(new Date(), "yyyy-MM-dd"));
   const [fromDate, setFromDate] = useState(() => format(subYears(parseISO(toDate), 1), "yyyy-MM-dd"));
   const query = usePastInvoiceRates({ ledgerId, itemId, fromDate, toDate, purchaseSide, editId, invType });
   return (
@@ -98,7 +101,10 @@ function RateHistory({ ledgerId, itemId, date, purchaseSide, editId, invType }: 
           <Label htmlFor="history-from-date">From date</Label>
           <Input id="history-from-date" type="date" max={toDate} value={fromDate} onChange={(event) => setFromDate(event.target.value)} />
         </div>
-        <p className="pb-2 text-sm text-muted-foreground">Through {displayDate(toDate)}</p>
+        <div className="space-y-1.5">
+          <Label htmlFor="history-to-date">To date</Label>
+          <Input id="history-to-date" type="date" min={fromDate} value={toDate} onChange={(event) => setToDate(event.target.value)} />
+        </div>
       </div>
       <LookupResults query={query} empty="No past invoice rates found for this party and item in the selected dates.">
         <div className="min-w-0 rounded-md border">
@@ -110,6 +116,7 @@ function RateHistory({ ledgerId, itemId, date, purchaseSide, editId, invType }: 
                 <TableHead className="text-right">Qty</TableHead>
                 <TableHead className="text-right">Rate</TableHead>
                 <TableHead className="text-right">Net rate</TableHead>
+                {onApply && <TableHead><span className="sr-only">Action</span></TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -120,6 +127,10 @@ function RateHistory({ ledgerId, itemId, date, purchaseSide, editId, invType }: 
                   <TableCell className="text-right tabular-nums">{(purchaseSide ? row.Received : row.Issued) ?? "—"}</TableCell>
                   <TableCell className="text-right tabular-nums">{row.Rate}</TableCell>
                   <TableCell className="text-right tabular-nums">{row.NetRate ?? "—"}</TableCell>
+                  {onApply && <TableCell>
+                    <Button type="button" variant="outline" size="sm" disabled={row.Rate == null || !Number.isFinite(Number(row.Rate))}
+                      onClick={() => onApply(Number(row.Rate))}>Use rate</Button>
+                  </TableCell>}
                 </TableRow>
               ))}
             </TableBody>
@@ -137,7 +148,9 @@ interface ReferenceProps {
   purchaseSide: boolean;
   editId?: number;
   invType: number;
-  onSelect: (number: string, date: string) => void;
+  onSelect: (number: string, date: string, items?: InvoiceItemDetail[]) => void;
+  allowItems?: boolean;
+  triggerId?: string;
 }
 
 export function InvoiceReferenceButton({ onSelect, ...props }: ReferenceProps) {
@@ -145,15 +158,15 @@ export function InvoiceReferenceButton({ onSelect, ...props }: ReferenceProps) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button type="button" variant="outline" className="h-11 shrink-0" disabled={!props.ledgerId}
+        <Button id={props.triggerId} type="button" variant="outline" className="h-11 shrink-0" disabled={!props.ledgerId}
           title={!props.ledgerId ? "Select a party to browse references" : undefined}>
-          <Link2 /> Browse
+          <Link2 /> Find reference
         </Button>
       </DialogTrigger>
       {open && (
         <LookupContent title="Invoice references" description={`Browse this month’s source documents for ${props.partyName || "the selected party"}.`}>
-          <ReferenceResults {...props} onSelect={(number, date) => {
-            onSelect(number, date);
+          <ReferenceResults {...props} onSelect={(number, date, items) => {
+            onSelect(number, date, items);
             setOpen(false);
           }} />
         </LookupContent>
@@ -162,12 +175,16 @@ export function InvoiceReferenceButton({ onSelect, ...props }: ReferenceProps) {
   );
 }
 
-function ReferenceResults({ ledgerId, refNo, purchaseSide, editId, invType, onSelect }: ReferenceProps) {
+function ReferenceResults({ ledgerId, refNo, purchaseSide, editId, invType, onSelect, allowItems }: ReferenceProps) {
   const types = purchaseSide ? purchaseReferenceTypes : salesReferenceTypes;
-  const [sourceType, setSourceType] = useState(purchaseSide ? types[0].id : 0);
+  const [sourceType, setSourceType] = useState(types[0].id);
   const [input, setInput] = useState(refNo);
   const [billNo, setBillNo] = useState(refNo.trim());
+  const [source, setSource] = useState<InvoiceSearchItem | null>(null);
   const query = useInvoiceReferences({ ledgerId, sourceType, purchaseSide, billNo, editId, invType });
+  if (source) {
+    return <ReferenceItems key={source.invCode} source={source} onBack={() => setSource(null)} onSelect={onSelect} />;
+  }
   return (
     <>
       <form className="grid gap-3 sm:grid-cols-[1fr_1.25fr]" onSubmit={(event) => {
@@ -197,7 +214,7 @@ function ReferenceResults({ ledgerId, refNo, purchaseSide, editId, invType, onSe
           {query.data?.map((row) => (
             <li key={row.invCode}>
               <button type="button" className="flex min-h-11 w-full flex-wrap items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-                onClick={() => onSelect(row.bill_No, row.date)}>
+                onClick={() => allowItems ? setSource(row) : onSelect(row.bill_No, row.date)}>
                 <span>
                   <span className="block font-medium">{row.bill_No}</span>
                   <span className="text-xs text-muted-foreground">{types.find(({ id }) => id === Number(row.inv_Type))?.label}</span>
@@ -209,6 +226,47 @@ function ReferenceResults({ ledgerId, refNo, purchaseSide, editId, invType, onSe
         </ul>
       </LookupResults>
     </>
+  );
+}
+
+function ReferenceItems({ source, onBack, onSelect }: {
+  source: InvoiceSearchItem;
+  onBack: () => void;
+  onSelect: ReferenceProps["onSelect"];
+}) {
+  const query = useInvoiceById(source.invCode, Number(source.inv_Type));
+  const [selected, setSelected] = useState<number[]>([]);
+  const items = (query.data?.invoiceItemDetail ?? [])
+    .filter((item) => item.item_ID > 0 && item.std_Qty > 0);
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <Button type="button" variant="ghost" size="sm" onClick={onBack}>Back to results</Button>
+        <span className="text-sm font-medium">{source.bill_No}</span>
+      </div>
+      <LookupResults query={{ ...query, data: query.isSuccess ? items : undefined }} empty="This document has no items to copy.">
+        <ul className="divide-y rounded-md border">
+          {items.map((item, index) => (
+            <li key={index}>
+              <label className="flex min-h-11 items-center gap-3 px-3 py-2 text-sm">
+                <input type="checkbox" checked={selected.includes(index)} onChange={(event) => {
+                  setSelected((current) => event.target.checked ? [...current, index] : current.filter((entry) => entry !== index));
+                }} />
+                <span className="flex-1">{item.mfrItemName || item.itemDescription || `Item ${item.item_ID}`}</span>
+                <span className="tabular-nums">{item.std_Qty} × ₹{item.std_Rate}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      </LookupResults>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button type="button" variant="outline" onClick={() => onSelect(source.bill_No, source.date)}>Use reference only</Button>
+        <Button type="button" disabled={!query.isSuccess || !selected.length}
+          onClick={() => onSelect(source.bill_No, source.date, items.filter((_, index) => selected.includes(index)))}>
+          Copy selected lines
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -241,7 +299,7 @@ export function InvoiceTransactionButton({ invoice, amount, bankDetails = false,
 }) {
   const [open, setOpen] = useState(false);
   const showBank = bankDetails || amount !== undefined;
-  const title = showBank ? "Bank details" : "Payment info";
+  const title = showBank ? "Bank payment details" : "Payment info";
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
