@@ -108,22 +108,23 @@ export interface CRMCompanyConfig {
 export interface CRMLeadsFilters {
   fromDate: string;
   toDate: string;
-  regionIds: string[];
-  verticals: string[];
-  stages: LeadStage[];
+  /** Stage labels as shown in the list (see lib/bay53crm/leads.ts). */
+  stages: string[];
+  regions: string[];
+  customerStates: string[];
+  /** CRM user names. */
   assignedTos: string[];
-  sources: string[];
-  status: LeadStatus | "all";
   valueMin: string;
   valueMax: string;
 }
 
 export interface CRMProjectsFilters {
+  /** CRM user name. */
   assignedTo: string;
-  name: string;
+  /** Project status id as a string (see lib/bay53crm/projects.ts); empty for all. */
   status: string;
-  regionId: string;
   archived: boolean;
+  /** Matches project name and consultant. */
   search: string;
 }
 
