@@ -289,6 +289,8 @@ function buildStockSubDetail(li: LineItem, invType: number, movementEffect: numb
 //  ITEM SEARCH COMBOBOX (reused)
 // ═══════════════════════════════════════════════════════════════════
 
+type SetupSection = "options" | "shipping" | "references" | "receipt";
+
 function InvoiceDisclosure({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <details className="group/disclosure min-w-0">
@@ -816,8 +818,14 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   const [isRoundOff, setIsRoundOff] = useState(true);
   const [precision, setPrecision] = useState(0);
 
-  // Collapsible state for advanced sections
-  const [setupSection, setSetupSection] = useState<"options" | "shipping" | "references" | null>(null);
+  // Independent toggles: any combination of setup panels can be open at once.
+  // Options, References and Receipt (which holds required fields) start open.
+  const [openSections, setOpenSections] = useState<SetupSection[]>(["options", "references", "receipt"]);
+  // A pending Rec. By error keeps Receipt open so the invalid field stays reachable.
+  const sectionShown = (section: SetupSection) =>
+    openSections.includes(section) || (section === "receipt" && !!errors.recBy);
+  const toggleSection = (section: SetupSection) =>
+    setOpenSections((open) => open.includes(section) ? open.filter((s) => s !== section) : [...open, section]);
 
   // ── Totals ───────────────────────────────────────────────────
   const totals = useMemo(() => {
@@ -1138,16 +1146,17 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                   ["options", "Invoice options"],
                   ["shipping", "Party & shipping"],
                   ["references", "References"],
+                  ...(stockMovement ? [] : [["receipt", "Receipt"] as const]),
                 ] as const).map(([section, label]) => (
-                  <Button key={section} type="button" variant={setupSection === section ? "secondary" : "outline"}
-                    size="sm" aria-expanded={setupSection === section} aria-controls={"invoice-" + section}
-                    onClick={() => setSetupSection(setupSection === section ? null : section)}>
+                  <Button key={section} type="button" variant={sectionShown(section) ? "secondary" : "outline"}
+                    size="sm" aria-expanded={sectionShown(section)} aria-controls={"invoice-" + section}
+                    onClick={() => toggleSection(section)}>
                     {label}
-                    <ChevronDown className={cn("size-4 transition-transform", setupSection === section && "rotate-180")} />
+                    <ChevronDown className={cn("size-4 transition-transform", sectionShown(section) && "rotate-180")} />
                   </Button>
                 ))}
               </div>
-              <div id="invoice-options" hidden={setupSection !== "options"}>
+              <div id="invoice-options" hidden={!sectionShown("options")}>
                 <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
                   <div className="space-y-1.5">
                     <Label htmlFor="invoice-bill-no">Bill No.</Label>
@@ -1179,7 +1188,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                   </div>
                 </div>
               </div>
-              <div id="invoice-shipping" hidden={setupSection !== "shipping"}>
+              <div id="invoice-shipping" hidden={!sectionShown("shipping")}>
                 <div className="grid gap-4 sm:grid-cols-3">
                   <div className="space-y-1.5">
                     <Label>Party Name</Label>
@@ -1211,7 +1220,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                   </div>
                 </div>
               </div>
-              <div id="invoice-references" hidden={setupSection !== "references"}>
+              <div id="invoice-references" hidden={!sectionShown("references")}>
                 <div className="grid items-end gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
                   <div className="space-y-1.5">
                     <Label htmlFor="invoice-ref-no">Ref No.</Label>
@@ -1248,6 +1257,37 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                   </div>
                 </div>
               </div>
+              {!stockMovement && <div id="invoice-receipt" hidden={!sectionShown("receipt")} className="space-y-3">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="invoice-payment-mode">Rec. By{rules.some(({ id }) => id === "recBy") && " *"}</Label>
+                    <Select value={recBy} onValueChange={setRecBy}>
+                      <SelectTrigger id="invoice-payment-mode" className="h-9 w-full"
+                        aria-invalid={!!errors.recBy || undefined} aria-describedby={errors.recBy ? "invoice-payment-error" : undefined}>
+                        <SelectValue placeholder="Select pay mode" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(REC_BY_OPTIONS.includes(recBy) || !recBy ? REC_BY_OPTIONS : [recBy, ...REC_BY_OPTIONS]).map((m) => (
+                          <SelectItem key={m} value={m}>{m}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {errors.recBy && <p id="invoice-payment-error" className="text-sm text-destructive">{errors.recBy}</p>}
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="invoice-cr-days">Cr. Days</Label>
+                    <Input id="invoice-cr-days" type="number" min={0} value={dueDays}
+                      onChange={(e) => setDueDays(parseInt(e.target.value) || 0)} className="h-9" />
+                  </div>
+                </div>
+                {savedInvoice && <InvoiceTransactionButton invoice={savedInvoice} />}
+                {bankInvoice && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <InvoiceBankLedger invoice={bankInvoice} />
+                    <InvoiceTransactionButton invoice={bankInvoice} bankDetails className="border" />
+                  </div>
+                )}
+              </div>}
             </CardContent>
           </Card>
 
@@ -1474,42 +1514,13 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
             )}
           </Card>
 
-          {/* ─── Payment ───────────────────────────────────── */}
+          {/* ─── Posting, transport, terms & footer ─────────── */}
           <Card className="py-5">
-            <CardHeader className="flex flex-row items-center justify-between gap-2">
-              <CardTitle className="text-base">{stockMovement ? "Entry notes" : "Payment"}</CardTitle>
-              {!stockMovement && savedInvoice && <InvoiceTransactionButton invoice={savedInvoice} />}
+            <CardHeader>
+              <CardTitle className="text-base">{stockMovement ? "Entry notes" : "Additional details"}</CardTitle>
             </CardHeader>
             <CardContent>
-              {!stockMovement && <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="invoice-payment-mode">Rec. By{rules.some(({ id }) => id === "recBy") && " *"}</Label>
-                  <Select value={recBy} onValueChange={setRecBy}>
-                    <SelectTrigger id="invoice-payment-mode" className="h-9 w-full"
-                      aria-invalid={!!errors.recBy || undefined} aria-describedby={errors.recBy ? "invoice-payment-error" : undefined}>
-                      <SelectValue placeholder="Select pay mode" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(REC_BY_OPTIONS.includes(recBy) || !recBy ? REC_BY_OPTIONS : [recBy, ...REC_BY_OPTIONS]).map((m) => (
-                        <SelectItem key={m} value={m}>{m}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {errors.recBy && <p id="invoice-payment-error" className="text-sm text-destructive">{errors.recBy}</p>}
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Cr. Days</Label>
-                  <Input type="number" min={0} value={dueDays}
-                    onChange={(e) => setDueDays(parseInt(e.target.value) || 0)} className="h-9" />
-                </div>
-              </div>}
-              {bankInvoice && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <InvoiceBankLedger invoice={bankInvoice} />
-                  <InvoiceTransactionButton invoice={bankInvoice} bankDetails className="border" />
-                </div>
-              )}
-              <div className="mt-3 space-y-2 border-t pt-2">
+              <div className="space-y-2">
                 {!stockMovement && <InvoiceDisclosure label="Posting details">
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="space-y-1.5">
