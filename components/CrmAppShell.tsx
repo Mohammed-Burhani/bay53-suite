@@ -16,6 +16,8 @@ import {
   Bell,
   Building2,
   Contact,
+  Mail,
+  MessageSquare,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
@@ -28,7 +30,8 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Menu } from "lucide-react";
 import { TabBar } from "@/components/TabBar";
-import { PlatformSwitcherHeader, PlatformSwitcherFooter } from "@/components/bay53-platform-switcher";
+import { PlatformSwitcherHeader } from "@/components/bay53-platform-switcher";
+import { CrmUserMenu } from "@/components/bay53crm/shared/CrmUserMenu";
 
 interface SubMenuItem {
   href: string;
@@ -66,6 +69,28 @@ const NAV_MODULES: NavModule[] = [
     activeBg: "bg-lime-500/20",
     subItems: [
       { href: "/crm/leads", label: "All Leads", icon: Users },
+      { href: "/crm/enquiries", label: "Enquiries & Quotations", icon: FileText },
+    ],
+  },
+  {
+    id: "crm-contacts",
+    label: "Contacts",
+    icon: Contact,
+    color: "text-lime-400",
+    activeBg: "bg-lime-500/20",
+    subItems: [
+      { href: "/crm/contacts", label: "All Contacts", icon: Contact },
+      { href: "/crm/customers", label: "Customers", icon: Building2 },
+    ],
+  },
+  {
+    id: "crm-email",
+    label: "Email",
+    icon: Mail,
+    color: "text-lime-400",
+    activeBg: "bg-lime-500/20",
+    subItems: [
+      { href: "/crm/email", label: "Mailbox", icon: Mail },
     ],
   },
   {
@@ -102,6 +127,8 @@ const NAV_MODULES: NavModule[] = [
       { href: "", label: "CMS", icon: Settings, isGroupLabel: true },
       { href: "/crm/cms/master-values", label: "Master Values", icon: Database },
       { href: "/crm/cms/notification-master", label: "Notification Master", icon: Bell },
+      { href: "/crm/cms/message-templates", label: "Message Templates", icon: MessageSquare },
+      { href: "/crm/cms/email-settings", label: "Email Settings", icon: Mail },
     ],
   },
   {
@@ -287,7 +314,7 @@ export default function CrmAppShell({ children }: { children: React.ReactNode })
       </nav>
 
       <div className="relative border-t border-sidebar-border p-2 space-y-1">
-        <PlatformSwitcherFooter collapsed={collapsed} />
+        <CrmUserMenu collapsed={collapsed} />
 
         {!isMobile && (
           <Button
