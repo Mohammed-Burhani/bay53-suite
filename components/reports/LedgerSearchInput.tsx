@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useId, useState, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -18,6 +18,7 @@ interface LedgerSearchInputProps {
   label?: string;
   placeholder?: string;
   required?: boolean;
+  error?: string;
   className?: string;
   groups?: number[] | null;
   multiSelect?: boolean;
@@ -35,6 +36,7 @@ export function LedgerSearchInput({
   label = "Ledgers",
   placeholder = "Search and select ledgers...",
   required = false,
+  error,
   className = "",
   groups,
   multiSelect = true,
@@ -44,6 +46,7 @@ export function LedgerSearchInput({
   onQuickAdd,
   quickAddLabel = "Quick add ledger",
 }: LedgerSearchInputProps) {
+  const controlId = useId();
   const [ledgerSearchOpen, setLedgerSearchOpen] = useState(false);
   const [ledgerSearchTerm, setLedgerSearchTerm] = useState("");
   
@@ -154,7 +157,7 @@ export function LedgerSearchInput({
 
   return (
     <div className={`space-y-1.5 ${className}`}>
-      <Label className="text-xs font-medium flex items-center gap-1.5 text-muted-foreground">
+      <Label htmlFor={controlId} className="text-xs font-medium flex items-center gap-1.5 text-muted-foreground">
         <span className="w-1.5 h-1.5 rounded-full bg-[var(--report-accent)]" />
         {label} {required && <span className="text-red-500">*</span>}
       </Label>
@@ -162,9 +165,12 @@ export function LedgerSearchInput({
       <Popover open={ledgerSearchOpen} onOpenChange={setLedgerSearchOpen}>
         <PopoverTrigger asChild>
           <Button
+            id={controlId}
             variant="outline"
             role="combobox"
             aria-expanded={ledgerSearchOpen}
+            aria-invalid={!!error || undefined}
+            aria-describedby={error ? `${controlId}-error` : undefined}
             className="h-9 min-w-0 flex-1 justify-between font-normal"
           >
             {selectedLedgerIds.length === 0 ? (
@@ -183,7 +189,7 @@ export function LedgerSearchInput({
             )}
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-[400px] p-0" align="start">
+        <PopoverContent className="w-[400px] max-w-[var(--radix-popover-content-available-width)] p-0" align="start">
           <Command shouldFilter={false}>
             <CommandInput
               placeholder="Type to search ledgers (min 3 chars)..."
@@ -272,6 +278,7 @@ export function LedgerSearchInput({
         </Button>
       )}
       </div>
+      {error && <p id={`${controlId}-error`} className="text-sm text-destructive">{error}</p>}
       {multiSelect && selectedLedgers.length > 0 && (
         <div className="flex flex-wrap gap-1 mt-2">
           {selectedLedgers.map((ledger) => (

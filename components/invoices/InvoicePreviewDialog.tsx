@@ -10,6 +10,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { InvoiceBankLedger, InvoiceTransactionButton } from "@/components/invoice/InvoiceLookups";
+import { isBankPayment } from "@/lib/invoices/lookups";
 import {
   Printer,
   Loader2,
@@ -136,6 +138,15 @@ function Bill({
   const { company, billTo, shipTo, meta, items, totals, eInvoice, isEInvoiced } = vm;
   const isAuthorized = Boolean(row?.isAuthorized);
   const poNumber = row?.poNumber ?? null;
+  const savedInvoice = detail?.id && detail.ledger_ID && detail.bill_No && detail.date
+    ? {
+        id: detail.id, invType: detail.inv_Type, ledgerId: detail.ledger_ID,
+        billNo: detail.bill_No, date: detail.date, recBy: detail.recBy,
+        voucherId: detail.voucherId, voucherLedgers: detail.vouchLedgerDetails, partyName: billTo.name,
+      }
+    : undefined;
+  const bankInvoice = savedInvoice && isBankPayment(savedInvoice.recBy) ? savedInvoice : undefined;
+  const grandTotal = formatCurrency(totals.grandTotal);
 
   return (
     <div className="px-4 py-6 text-sm leading-relaxed sm:px-7 sm:py-7">
@@ -325,11 +336,21 @@ function Bill({
             )}
             <div className="mt-2 flex items-center justify-between rounded-md bg-primary px-3 py-2.5 text-primary-foreground">
               <span className="text-sm font-semibold">Grand Total</span>
-              <span className="text-base font-bold tabular-nums">
-                {formatCurrency(totals.grandTotal)}
+              {bankInvoice && (
+                <InvoiceTransactionButton invoice={bankInvoice} amount={grandTotal}
+                  className="-my-2 text-base font-bold tabular-nums hover:bg-primary-foreground/15 hover:text-primary-foreground print:hidden" />
+              )}
+              <span className={bankInvoice ? "hidden print:inline text-base font-bold tabular-nums" : "text-base font-bold tabular-nums"}>
+                {grandTotal}
               </span>
             </div>
           </dl>
+          {bankInvoice && <div className="mt-2 print:hidden"><InvoiceBankLedger invoice={bankInvoice} /></div>}
+          {savedInvoice && (
+            <div className="mt-1 flex justify-end print:hidden">
+              <InvoiceTransactionButton invoice={savedInvoice} />
+            </div>
+          )}
         </div>
       </div>
 

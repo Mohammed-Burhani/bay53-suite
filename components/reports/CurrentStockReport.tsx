@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { Fragment, useState, useMemo, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -61,13 +62,19 @@ import { useClassificationLabels } from "@/lib/contexts/ClassificationContext";
 import { useStockPlaces, useItems, useCurrentStock } from "@/lib/hooks/useReports";
 import { toast } from "sonner";
 import type { CurrentStockItem, ItemAttributes } from "@/lib/types/reports.types";
+import type { ItemListRow } from "@/lib/types/item.types";
+import { ItemDetailsSheet } from "@/components/master/items/ItemDetailsSheet";
+import { stockAtPlace, stockQuantities } from "@/lib/invoices/stock-quantities";
 import { getAvailableOptions } from "@/lib/utils/item-parser";
 import { exportToExcel, exportToPDF } from "@/lib/utils/report-export";
 
 export default function CurrentStockReport() {
+  const router = useRouter();
   const { getLabel } = useClassificationLabels();
+  const [itemDetailsId, setItemDetailsId] = useState<number | null>(null);
+  const [reportStockPlace, setReportStockPlace] = useState<number | null>(null);
   
-  const [selectedStockPlace, setSelectedStockPlace] = useState<number>(0);
+  const [selectedStockPlace, setSelectedStockPlace] = useState<number | null>(null);
   
   // 6 separate filter states
   const [selectedItemCode, setSelectedItemCode] = useState<string>("");
@@ -142,10 +149,11 @@ export default function CurrentStockReport() {
         material: selectedMaterial || null,
         quality: selectedQuality || null,
         brand: selectedBrand || null,
-        spId: selectedStockPlace,
+        spId: selectedStockPlace ?? 0,
       },
       {
         onSuccess: (data) => {
+          setReportStockPlace(selectedStockPlace);
           toast.success(`Loaded ${data.length} stock records`);
           setCurrentPage(1);
         },
@@ -158,7 +166,7 @@ export default function CurrentStockReport() {
   };
 
   const handleClear = () => {
-    setSelectedStockPlace(0);
+    setSelectedStockPlace(null);
     setSelectedItemCode("");
     setSelectedName("");
     setSelectedSize("");
@@ -170,24 +178,29 @@ export default function CurrentStockReport() {
 
   const handleExport = (format: 'csv' | 'excel' | 'pdf') => {
     const headers = [
-      { key: "itename", label: "Item Name" },
+      { key: "itemcode", label: getLabel("item_code") },
+      { key: "itename", label: getLabel("item") },
       { key: "category", label: getLabel("category") },
       { key: "brand", label: "Brand" },
-      { key: "stock", label: "Stock" },
-      { key: "unit", label: "Unit" },
-      { key: "costPrice", label: "Cost Price" },
-      { key: "sellingPrice", label: "Selling Price" },
+      ...visibleStockPlaces.map((place) => ({ key: `place_${place.sp_ID}`, label: place.code || place.name })),
+      { key: "total", label: "Total stock" },
+      { key: "stdSellRate", label: "Standard rate" },
       { key: "stockValue", label: "Stock Value" },
     ];
+    const rows = filteredData.map((item) => ({
+      ...item,
+      ...Object.fromEntries(visibleStockPlaces.map((place) => [`place_${place.sp_ID}`, stockAtPlace(item, place, reportStockPlace != null)])),
+      stockValue: (item.total || 0) * (item.stdSellRate || 0),
+    }));
     
     if (format === 'excel') {
-      exportToExcel(filteredData as unknown as Record<string, unknown>[], headers, "current-stock");
+      exportToExcel(rows, headers, "current-stock");
       toast.success("Exported to Excel");
     } else if (format === 'pdf') {
-      exportToPDF(filteredData as unknown as Record<string, unknown>[], headers, "Current Stock Report", "current-stock");
+      exportToPDF(rows, headers, "Current Stock Report", "current-stock");
       toast.success("Downloaded PDF");
     } else if (format === 'csv') {
-      exportToExcel(filteredData as unknown as Record<string, unknown>[], headers, "current-stock-csv");
+      exportToExcel(rows, headers, "current-stock-csv");
       toast.success("Exported to CSV");
     }
   };
@@ -196,7 +209,12 @@ export default function CurrentStockReport() {
   const filteredData = useMemo(() => {
     if (!stockData || stockData.length === 0) return [];
     
-    return stockData.filter((item) => {
+    const zeroPlace = reportStockPlace === 0 ? stockPlaces.find((place) => place.sp_ID === 0) : undefined;
+    const scopedData = zeroPlace ? stockData.flatMap((item) => {
+      const quantity = stockAtPlace(item, zeroPlace);
+      return quantity == null ? [] : [{ ...item, total: quantity }];
+    }) : stockData;
+    return scopedData.filter((item) => {
       if (!searchTerm) return true;
       const search = searchTerm.toLowerCase();
       return (
@@ -206,7 +224,7 @@ export default function CurrentStockReport() {
         item.itemcode?.toLowerCase().includes(search)
       );
     });
-  }, [stockData, searchTerm]);
+  }, [stockData, searchTerm, reportStockPlace, stockPlaces]);
 
   // Calculate stats
   const totalItems = filteredData.length;
@@ -219,6 +237,35 @@ export default function CurrentStockReport() {
   const startIndex = (currentPage - 1) * pageSize;
   const endIndex = startIndex + pageSize;
   const paginatedData = filteredData.slice(startIndex, endIndex);
+  const visibleStockPlaces = stockPlaces.filter((place) => {
+    if (reportStockPlace != null) return place.sp_ID === reportStockPlace;
+    return filteredData.some((row) => stockAtPlace(row, place) != null);
+  });
+  const itemMasters = useMemo(() => new Map((items as ItemListRow[]).map((item) => [item.item_ID, item])), [items]);
+  const itemRack = (item: CurrentStockItem) => item.rackLocationName ?? itemMasters.get(Number(item.itemid))?.rackLocationName;
+  const showRack = paginatedData.some((item) => Boolean(itemRack(item)));
+  const stockCells = (item: CurrentStockItem) => visibleStockPlaces.map((place) => (
+    <TableCell key={place.sp_ID} className="text-right tabular-nums">
+      {stockAtPlace(item, place, reportStockPlace != null) ?? "—"}
+    </TableCell>
+  ));
+  const nameCell = (item: CurrentStockItem) => {
+    const master = itemMasters.get(Number(item.itemid));
+    const { ordered, blocked } = stockQuantities(item);
+    return <TableCell className="min-w-40">
+      {showReorderDetails && Number(item.itemid) > 0 ? (
+        <Button variant="link" className="h-auto whitespace-normal p-0 text-left" onClick={() => setItemDetailsId(Number(item.itemid))}>
+          {item.itename}
+        </Button>
+      ) : <span className="font-medium">{item.itename}</span>}
+      {showReorderDetails && <div className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+        {master?.reOrderQty != null && <span>Reorder qty {master.reOrderQty}</span>}
+        {master?.reOrderDays != null && <span>Reorder days {master.reOrderDays}</span>}
+        {ordered != null && <span>Ordered {ordered}</span>}
+        {blocked != null && <span>Blocked {blocked}</span>}
+      </div>}
+    </TableCell>;
+  };
 
   // Group by category if needed
   const groupedData = useMemo(() => {
@@ -377,15 +424,15 @@ export default function CurrentStockReport() {
               {/* Stock Place + Advanced Filters Button */}
               <div className="flex flex-wrap items-center gap-2">
                 <Select
-                  value={selectedStockPlace.toString()}
-                  onValueChange={(value) => setSelectedStockPlace(Number(value))}
+                  value={selectedStockPlace == null ? "all" : String(selectedStockPlace)}
+                  onValueChange={(value) => setSelectedStockPlace(value === "all" ? null : Number(value))}
                   disabled={isLoadingStockPlaces}
                 >
                   <SelectTrigger className="h-9 w-[200px]">
                     <SelectValue placeholder={isLoadingStockPlaces ? "Loading..." : "All Stock Places"} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="0">All Stock Places</SelectItem>
+                    <SelectItem value="all">All Stock Places</SelectItem>
                     {stockPlaces.map((sp) => (
                       <SelectItem key={sp.sp_ID} value={sp.sp_ID.toString()}>
                         {sp.name} ({sp.code})
@@ -692,7 +739,10 @@ export default function CurrentStockReport() {
                       <TableHead className="font-semibold">Brand</TableHead>
                       <TableHead className="font-semibold">Category</TableHead>
                       <TableHead className="font-semibold">Size</TableHead>
-                      <TableHead className="text-right font-semibold">Stock (HO)</TableHead>
+                      {showRack && <TableHead className="font-semibold">Item rack</TableHead>}
+                      {visibleStockPlaces.map((place) => (
+                        <TableHead key={place.sp_ID} className="text-right font-semibold" title={place.name}>{place.code || place.name}</TableHead>
+                      ))}
                       <TableHead className="text-right font-semibold">Total</TableHead>
                       <TableHead className="text-right font-semibold">Std Rate</TableHead>
                       <TableHead className="text-right font-semibold">Value</TableHead>
@@ -703,9 +753,9 @@ export default function CurrentStockReport() {
                     {rackWise ? (
                       // Grouped by category
                       Object.entries(groupedData).map(([category, items]) => (
-                        <>
+                        <Fragment key={category}>
                           <TableRow key={`cat-${category}`} className="bg-linear-to-r from-[var(--report-accent-bg)]/50 to-[var(--report-accent-bg)]/50 dark:from-[var(--report-accent)]/5 dark:to-[var(--report-accent)]/5 hover:from-[var(--report-accent-bg)] hover:to-[var(--report-accent-bg)] dark:hover:from-[var(--report-accent)]/10 dark:hover:to-[var(--report-accent)]/10">
-                            <TableCell colSpan={10} className="font-semibold">
+                            <TableCell colSpan={9 + visibleStockPlaces.length + Number(showRack)} className="font-semibold">
                               <div className="flex items-center gap-3">
                                 <div className="p-1.5 rounded-lg bg-linear-to-br from-[var(--sidebar-glow-from)] to-[var(--sidebar-glow-to)] text-white">
                                   <Package className="h-4 w-4" />
@@ -724,11 +774,12 @@ export default function CurrentStockReport() {
                             return (
                               <TableRow key={`${category}-${idx}`} className="hover:bg-muted/50 transition-colors">
                                 <TableCell className="font-mono text-xs">{item.itemcode}</TableCell>
-                                <TableCell className="font-medium">{item.itename}</TableCell>
+                                {nameCell(item)}
                                 <TableCell>{item.brand || "-"}</TableCell>
                                 <TableCell>{item.category || "-"}</TableCell>
                                 <TableCell>{item.sizes || "-"}</TableCell>
-                                <TableCell className="text-right">{item.HO}</TableCell>
+                                {showRack && <TableCell>{itemRack(item) || "—"}</TableCell>}
+                                {stockCells(item)}
                                 <TableCell className={`text-right font-bold ${
                                   stockStatus === 'negative' ? 'text-red-600' : 
                                   stockStatus === 'low' ? 'text-amber-600' : 
@@ -759,7 +810,7 @@ export default function CurrentStockReport() {
                               </TableRow>
                             );
                           })}
-                        </>
+                        </Fragment>
                       ))
                     ) : (
                       // Flat list
@@ -770,11 +821,12 @@ export default function CurrentStockReport() {
                         return (
                           <TableRow key={idx} className="hover:bg-muted/50 transition-colors">
                             <TableCell className="font-mono text-xs">{item.itemcode}</TableCell>
-                            <TableCell className="font-medium">{item.itename}</TableCell>
+                            {nameCell(item)}
                             <TableCell>{item.brand || "-"}</TableCell>
                             <TableCell>{item.category || "-"}</TableCell>
                             <TableCell>{item.sizes || "-"}</TableCell>
-                            <TableCell className="text-right">{item.HO}</TableCell>
+                            {showRack && <TableCell>{itemRack(item) || "—"}</TableCell>}
+                            {stockCells(item)}
                             <TableCell className={`text-right font-bold ${
                               stockStatus === 'negative' ? 'text-red-600' : 
                               stockStatus === 'low' ? 'text-amber-600' : 
@@ -808,12 +860,14 @@ export default function CurrentStockReport() {
                     )}
                     {/* Totals Row */}
                     <TableRow className="bg-linear-to-r from-[var(--report-accent-bg)] to-[var(--report-accent-bg)] dark:from-[var(--report-accent)]/10 dark:to-[var(--report-accent)]/10 border-t-2 border-[var(--report-accent-border)] dark:border-[var(--report-accent-border)] font-semibold">
-                      <TableCell colSpan={5} className="text-right text-base">
+                      <TableCell colSpan={5 + Number(showRack)} className="text-right text-base">
                         Total:
                       </TableCell>
-                      <TableCell className="text-right text-base">
-                        {paginatedData.reduce((sum, item) => sum + (typeof item.HO === 'number' ? item.HO : parseFloat(item.HO as string) || 0), 0).toFixed(2)}
-                      </TableCell>
+                      {visibleStockPlaces.map((place) => (
+                        <TableCell key={place.sp_ID} className="text-right text-base">
+                          {paginatedData.reduce((sum, item) => sum + (stockAtPlace(item, place, reportStockPlace != null) ?? 0), 0).toFixed(2)}
+                        </TableCell>
+                      ))}
                       <TableCell className="text-right text-base font-bold text-emerald-600 dark:text-emerald-400">
                         {paginatedData.reduce((sum, item) => sum + (item.total || 0), 0).toFixed(2)}
                       </TableCell>
@@ -826,15 +880,13 @@ export default function CurrentStockReport() {
                   </TableBody>
                 </Table>
               </div>
-              {!rackWise && (
-                <TablePagination
-                  totalItems={filteredData.length}
-                  pageSize={pageSize}
-                  currentPage={currentPage}
-                  onPageChange={setCurrentPage}
-                  onPageSizeChange={setPageSize}
-                />
-              )}
+              <TablePagination
+                totalItems={filteredData.length}
+                pageSize={pageSize}
+                currentPage={currentPage}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={setPageSize}
+              />
             </CardContent>
           </Card>
         ) : (
@@ -874,6 +926,9 @@ export default function CurrentStockReport() {
           </Card>
         )}
       </div>
+
+      <ItemDetailsSheet itemId={itemDetailsId} onClose={() => setItemDetailsId(null)}
+        onEdit={(id) => router.push(`/erp/master/items/${id}/edit`)} />
 
       {/* AI Assistant */}
       <ModuleAIAssistant

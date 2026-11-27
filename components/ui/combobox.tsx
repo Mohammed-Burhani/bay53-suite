@@ -47,6 +47,7 @@ export interface ComboboxOption {
 }
 
 interface ComboboxProps {
+  id?: string
   options: ComboboxOption[]
   value?: string
   onValueChange?: (value: string) => void
@@ -59,6 +60,7 @@ interface ComboboxProps {
 }
 
 export function Combobox({
+  id,
   options,
   value,
   onValueChange,
@@ -92,6 +94,7 @@ export function Combobox({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
+          id={id}
           variant="outline"
           role="combobox"
           aria-expanded={open}
