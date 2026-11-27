@@ -1,7 +1,8 @@
 // ==================== Reports Service ====================
 // All report-related API calls
 
-import { apiClient } from "./client";
+import { apiClient, ApiError, type ApiRequestOptions } from "./client";
+import { INVOICE_TYPE_OPTIONS } from "@/lib/constants/invoice-types";
 import type {
   Ledger,
   LedgerSearchPayload,
@@ -47,11 +48,11 @@ export const reportsService = {
   getLedgerOutstandingSummary: (payload: LedgerOutstandingSummaryPayload) =>
     apiClient.post<LedgerOutstandingSummaryItem[]>("/Report/LedgerOutstandingSummary", payload),
 
-  getItemRegister: (payload: ItemRegisterPayload) =>
-    apiClient.post<ItemRegisterItem[]>("/Report/ItemRegister", payload),
+  getItemRegister: (payload: ItemRegisterPayload, options?: ApiRequestOptions) =>
+    apiClient.post<ItemRegisterItem[]>("/Report/ItemRegister", payload, options),
 
-  getLedgerRegister: (payload: LedgerRegisterPayload) =>
-    apiClient.post<{ list: LedgerRegisterItem[] }>("/Report/LedgerRegister", payload),
+  getLedgerRegister: (payload: LedgerRegisterPayload, options?: ApiRequestOptions) =>
+    apiClient.post<{ list: LedgerRegisterItem[] }>("/Report/LedgerRegister", payload, options),
 
   // Current Stock APIs
   searchStockPlaces: async (payload: StockPlaceSearchPayload): Promise<StockPlace[]> => {
@@ -64,16 +65,29 @@ export const reportsService = {
     return Array.isArray(response) ? response : (response.list || []);
   },
 
-  getCurrentStock: (payload: CurrentStockPayload) =>
-    apiClient.post<CurrentStockItem[]>("/Report/CurrentStock", payload),
+  getCurrentStock: (payload: CurrentStockPayload, options?: ApiRequestOptions) =>
+    apiClient.post<CurrentStockItem[]>("/Report/CurrentStock", payload, options),
 
   // Inventory Report API
   getInventoryReport: (payload: InventoryReportPayload) =>
     apiClient.post<InventoryReportItem[]>("/Report/InventoryReport", payload),
 
   // Invoice Type API
-  searchInvoiceTypes: async (payload: InvoiceTypeSearchPayload): Promise<InvoiceType[]> => {
-    return apiClient.post<InvoiceType[]>("/InvoiceType/Search", payload);
+  searchInvoiceTypes: async (payload: InvoiceTypeSearchPayload) => {
+    try {
+      const result = await apiClient.post<InvoiceType[] | { list: InvoiceType[] }>("/InvoiceType/Search", payload);
+      const types = Array.isArray(result) ? result : result.list;
+      const options = new Map(INVOICE_TYPE_OPTIONS.map((type) => [type.invTypeId, type]));
+      for (const type of types ?? []) {
+        const id = Number(type.invTypeId);
+        const name = type.typeName?.trim();
+        if (Number.isInteger(id) && id > 0 && name) options.set(id, { invTypeId: id, typeName: name });
+      }
+      return [...options.values()];
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return INVOICE_TYPE_OPTIONS;
+      throw error;
+    }
   },
 
   // Pending Items API

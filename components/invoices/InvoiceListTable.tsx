@@ -80,7 +80,7 @@ import {
 
 interface InvoiceListTableProps {
   title: string;
-  invType: number; // Invoice type to filter (0 = all, 1 = sales, 2 = purchase, etc.)
+  invType: number; // Default invoice type for the search.
   showInvoiceTypeFilter?: boolean; // Whether to show the invoice type dropdown
   icon?: React.ElementType;
   iconColor?: string;
@@ -103,6 +103,9 @@ const EDIT_CREATE_PAGE: Record<number, string> = {
   8: "/erp/purchases/po/create", // Purchase Order
   9: "/erp/purchases/create", // Purchase Invoice
   10: "/erp/purchases/returns/create", // Purchase Return
+  13: "/erp/stock/in",
+  14: "/erp/stock/out",
+  15: "/erp/stock/adjustment",
   23: "/erp/sales/enquiry/create", // Sales Enquiry
 };
 
@@ -149,6 +152,7 @@ export function InvoiceListTable({
   
   // Ledger filter state
   const [selectedLedgerIds, setSelectedLedgerIds] = useState<number[]>([]);
+  const [appliedLedgerIds, setAppliedLedgerIds] = useState<number[]>([]);
   const [selectedLedgers, setSelectedLedgers] = useState<Array<{ ledger_id: number; name: string; group: string | null }>>([]);
 
   // Check if invoice number is entered (disables date filter)
@@ -162,7 +166,7 @@ export function InvoiceListTable({
   const { data: stockPlaces = [], isLoading: isLoadingStockPlaces } = useStockPlaces();
 
   // Fetch invoices mutation
-  const { mutate: searchInvoices, data: invoiceData, isPending: isLoadingInvoices } = useInvoiceSearch();
+  const { mutate: searchInvoices, data: invoiceData, variables: lastSearch, isPending: isLoadingInvoices } = useInvoiceSearch();
 
   const handleDateChange = (from: string | null, to: string | null) => {
     setCalculatedFromDate(from);
@@ -170,14 +174,8 @@ export function InvoiceListTable({
   };
 
   const handleSearch = () => {
-    // Get party name from selected ledgers
-    const partyName = selectedLedgers.length > 0 ? selectedLedgers[0].name : null;
-    
     // Parse invoice number (should be numeric)
     const parsedInvoiceNo = invoiceNo.trim() ? parseInt(invoiceNo.trim(), 10) : null;
-    
-    // Parse bill number (should be numeric)
-    const parsedBillNo = billNo.trim() ? parseInt(billNo.trim(), 10) : null;
     
     // If invoice number is entered, dates should be null
     const shouldUseDates = !isInvoiceNoEntered;
@@ -190,14 +188,17 @@ export function InvoiceListTable({
         fromDate: shouldUseDates ? calculatedFromDate : null,
         toDate: shouldUseDates ? calculatedToDate : null,
         invoiceNo: parsedInvoiceNo,
-        bill_No: parsedBillNo,
+        bill_No: billNo.trim() || null,
         spIds: selectedStockPlaceIds,
-        partyName: partyName,
-        itemName: itemName.trim() || null,
+        text: itemName.trim() || null,
       },
       {
         onSuccess: (data) => {
-          toast.success(`Loaded ${data.list.length} invoices`);
+          setAppliedLedgerIds(selectedLedgerIds);
+          const count = selectedLedgerIds.length
+            ? data.list.filter((invoice) => selectedLedgerIds.includes(Number(invoice.ledger_ID))).length
+            : data.list.length;
+          toast.success(`Loaded ${count} invoices`);
           setCurrentPage(1);
         },
         onError: (error) => {
@@ -224,6 +225,7 @@ export function InvoiceListTable({
     setBillNo("");
     setItemName("");
     setSelectedLedgerIds([]);
+    setAppliedLedgerIds([]);
     setSelectedLedgers([]);
     setSearchTerm("");
   };
@@ -234,6 +236,7 @@ export function InvoiceListTable({
     if (!invoices || invoices.length === 0) return [];
 
     return invoices.filter((inv) => {
+      if (appliedLedgerIds.length && !appliedLedgerIds.includes(Number(inv.ledger_ID))) return false;
       if (!searchTerm) return true;
       const search = searchTerm.toLowerCase();
       return (
@@ -247,7 +250,7 @@ export function InvoiceListTable({
         String(inv.invoiceNo ?? "").includes(search)
       );
     });
-  }, [invoiceData?.list, searchTerm]);
+  }, [invoiceData?.list, appliedLedgerIds, searchTerm]);
 
   // Calculate stats
   const totalAmount = filteredInvoices.reduce(
@@ -293,43 +296,17 @@ export function InvoiceListTable({
   };
 
   // ---- WhatsApp share ----
-  // Browsers cannot attach a file through a wa.me link. So:
-  //  - customer has a phone: download PDF + open that customer's chat with the message
-  //  - no phone: ask user, then open the OS share sheet (Web Share API) so they pick the
-  //    contact and the PDF is attached. Fallback: download PDF + open WhatsApp.
-  const [waPending, setWaPending] = useState<{ file: File; text: string; partyName: string; phone: string | null } | null>(null);
+  // Browsers cannot attach a file through a wa.me link, so the message carries a time-limited
+  // download link to the PDF instead. WhatsApp (app or Web) opens on the customer's chat when a
+  // phone is known.
+  const [waPending, setWaPending] = useState<{ text: string; partyName: string; phone: string | null } | null>(null);
 
   const toWhatsAppNumber = (raw?: string | null): string | null => {
-    let digits = (raw ?? "").replace(/D/g, "");
+    let digits = (raw ?? "").replace(/\D/g, "");
     if (digits.startsWith("00")) digits = digits.slice(2);
     if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
     if (digits.length === 10) digits = `91${digits}`; // default country code: India
     return digits.length >= 11 ? digits : null;
-  };
-
-  const downloadFile = (file: File) => {
-    const url = window.URL.createObjectURL(file);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = file.name;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
-  };
-
-  const shareViaWhatsApp = async (file: File, text: string, phone: string | null) => {
-    if (navigator.canShare?.({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: text, text });
-      } catch (err) {
-        if ((err as DOMException)?.name !== "AbortError") throw err;
-      }
-      return;
-    }
-    downloadFile(file);
-    window.open(`https://wa.me/${phone ?? ""}?text=${encodeURIComponent(text)}`, "_blank");
-    toast.success("PDF downloaded. Attach it in WhatsApp.");
   };
 
   const handleWhatsAppShare = async (invoice: InvoiceSearchItem) => {
@@ -369,41 +346,37 @@ export function InvoiceListTable({
         return;
       }
 
-      const pdfBlob = await invoiceService.printInvoice({
+      const fileName = `${invoice.bill_No || invoice.invCode}.pdf`.replace(/[\/:*?"<>|]/g, "_");
+      const link = await invoiceService.createShareLink({
         id: invoice.invCode,
         invType: invoice.inv_Type,
         reportName: report.fileName,
         sessionId,
         noOfCopies: 1,
+        fileName,
       });
 
-      const fileName = `${invoice.bill_No || invoice.invCode}.pdf`.replace(/[\/:*?"<>|]/g, "_");
-      const file = new File([pdfBlob], fileName, { type: "application/pdf" });
       const partyName = invoice.partyName || "this customer";
-      const text = `Invoice ${invoice.bill_No || ""}${invoice.partyName ? ` - ${invoice.partyName}` : ""}`.trim();
+      const title = `Invoice ${invoice.bill_No || ""}${invoice.partyName ? ` - ${invoice.partyName}` : ""}`.trim();
+      const text = `${title}\nDownload PDF (valid 7 days): ${link}`;
       const phone = await phonePromise;
 
       toast.dismiss(toastId);
 
-      // Open a dialog first: its button click is a fresh user gesture, which the
-      // share sheet requires (the PDF fetch above can outlive the original click).
-      setWaPending({ file, text, partyName, phone });
+      // Open a dialog first: its button click is a fresh user gesture, which popup
+      // blockers require (the PDF fetch above can outlive the original click).
+      setWaPending({ text, partyName, phone });
     } catch (error) {
       toast.error("Failed to prepare invoice for WhatsApp", { id: toastId });
       console.error("WhatsApp share error:", error);
     }
   };
 
-  const handleWaOpenAnyway = async () => {
+  const handleWaOpenAnyway = () => {
     if (!waPending) return;
-    const { file, text, phone } = waPending;
+    const { text, phone } = waPending;
     setWaPending(null);
-    try {
-      await shareViaWhatsApp(file, text, phone);
-    } catch (error) {
-      toast.error("Failed to open WhatsApp");
-      console.error("WhatsApp share error:", error);
-    }
+    window.open(`https://wa.me/${phone ?? ""}?text=${encodeURIComponent(text)}`, "_blank");
   };
 
   const handleDuplicateInvoice = (invoice: InvoiceSearchItem) => {
@@ -425,23 +398,22 @@ export function InvoiceListTable({
   const handleDeleteConfirm = () => {
     if (!deleteTarget) return;
     deleteMutation.mutate(
-      { id: deleteTarget.invCode, invType: deleteTarget.inv_Type },
+      {
+        id: deleteTarget.invCode,
+        invType: deleteTarget.inv_Type,
+        log: {
+          bill_No: deleteTarget.bill_No,
+          partyName: deleteTarget.partyName ?? null,
+          date: deleteTarget.date,
+          grandTotal: deleteTarget.grandTotal,
+        },
+      },
       {
         onSuccess: () => {
           toast.success(`Invoice "${deleteTarget.bill_No}" deleted`);
           setDeleteTarget(null);
-          // Refresh the listing with current month dates
-          if (invoiceData) {
-            const now = new Date();
-            const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-            const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-            const fromDate = startOfMonth.toISOString().split('T')[0];
-            const toDate = endOfMonth.toISOString().split('T')[0];
-            
-            searchInvoices(
-              { pageSize: 0, pageNumber: 0, invType: selectedInvType, fromDate, toDate, invoiceNo: null, bill_No: null, spIds: [0], partyName: null, itemName: null },
-              { onError: () => toast.error("Failed to refresh list") }
-            );
+          if (lastSearch) {
+            searchInvoices(lastSearch, { onError: () => toast.error("Failed to refresh list") });
           }
         },
         onError: (error) => {
@@ -838,10 +810,9 @@ export function InvoiceListTable({
                         disabled={isLoadingTypes}
                       >
                         <SelectTrigger className="h-9 w-full">
-                          <SelectValue placeholder="All Types" />
+                          <SelectValue placeholder="Select invoice type" />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="0">All Types</SelectItem>
                           {invoiceTypes.map((type) => (
                             <SelectItem key={type.invTypeId} value={type.invTypeId.toString()}>
                               {type.typeName}
@@ -1220,13 +1191,13 @@ export function InvoiceListTable({
             <AlertDialogDescription>
               {waPending?.phone ? (
                 <>
-                  Invoice PDF for {waPending.partyName} is ready. Choose WhatsApp, then select the customer
-                  (+{waPending.phone}). The PDF and message will be attached.
+                  Invoice PDF link for {waPending.partyName} is ready. WhatsApp (app or Web) will open a chat
+                  with +{waPending.phone} and the download link filled in. Press send there.
                 </>
               ) : (
                 <>
                   There is no phone number to send to WhatsApp for {waPending?.partyName}. You can open WhatsApp
-                  and choose the contact yourself. The invoice PDF and message will be attached.
+                  and choose the contact yourself. The message will contain the invoice PDF download link.
                 </>
               )}
             </AlertDialogDescription>

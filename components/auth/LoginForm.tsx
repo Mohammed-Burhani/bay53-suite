@@ -7,7 +7,7 @@ import type { LoginPayload } from "@/lib/types/auth.types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Eye, EyeOff, Loader2, Mail, Sparkles, BarChart3, Package, Users, Brain, FileText } from "lucide-react";
+import { Contact, Eye, EyeOff, Loader2, Mail, Sparkles, BarChart3, Package, Users, Brain, FileText } from "lucide-react";
 import { useState, useMemo } from "react";
 import Image from "next/image";
 import { toast } from "sonner";
@@ -72,8 +72,8 @@ export default function LoginForm() {
           "bay53_returning_user",
           JSON.stringify({ userName: data.userName, displayName: firstName })
         );
-        toast.success("OTP Sent", {
-          description: "A verification code has been sent to your email",
+        toast.success("Login Successful", {
+          description: "Redirecting to dashboard...",
         });
       },
     });
@@ -413,6 +413,20 @@ export default function LoginForm() {
               Need access? Contact your administrator
             </p>
           </form>
+
+          {/* CRM has its own sign-in; this skips ERP and goes straight to it */}
+          <div className="space-y-2 text-center">
+            <p className="text-xs text-gray-500">Looking for the CRM?</p>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => router.push("/crm/dashboard")}
+              className="w-full h-11 rounded-xl font-semibold border-2"
+            >
+              <Contact className="mr-2 h-4 w-4" />
+              Sign in to BAY53 CRM instead
+            </Button>
+          </div>
 
           {/* bayAI Teaser */}
           <div 
