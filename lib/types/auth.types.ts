@@ -86,7 +86,7 @@ export interface VerifyOtpResponse {
 
 export interface AuthSession {
   user: AuthUser;
-  company: AuthCompany;
+  company: AuthCompany | null;
   roles: AuthRole[];
   rights: AuthRight[];
 }
