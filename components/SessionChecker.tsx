@@ -2,7 +2,7 @@
 
 import { useSessionChecker } from "@/lib/hooks/useSessionChecker";
 
-/** Validates the session while the authenticated ERP layout is mounted. */
+/** Validates the shared session while the authenticated ERP or POS layout is mounted. */
 export default function SessionChecker() {
   useSessionChecker();
   return null;
