@@ -4,7 +4,7 @@
 import { auth } from "@/lib/auth";
 import { captureResponse, responseMessage, type ActivityTrace } from "@/lib/activity-log/recorder";
 
-const BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "https://bay53service.bay53.com/api";
+export const ERP_API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "https://bay53service.bay53.com/api").replace(/\/$/, "");
 
 export class ApiError extends Error {
   constructor(
@@ -17,14 +17,17 @@ export class ApiError extends Error {
   }
 }
 
-/** fetch options plus an optional activity trace that records this call's status and response. */
-export type ApiRequestOptions = RequestInit & { trace?: ActivityTrace };
+export type ApiRequestOptions = RequestInit & {
+  trace?: ActivityTrace;
+  /** HTTP errors the caller handles without a console error. */
+  skipErrorLogForStatuses?: readonly number[];
+};
 
 async function request<T>(
   endpoint: string,
-  { trace, ...options }: ApiRequestOptions = {}
+  { trace, skipErrorLogForStatuses, ...options }: ApiRequestOptions = {}
 ): Promise<T> {
-  const url = `${BASE_URL}${endpoint}`;
+  const url = `${ERP_API_BASE_URL}${endpoint}`;
   const method = options.method ?? "GET";
   const startedAt = Date.now();
   const recordCall = (status: number | null, ok: boolean, body: unknown, message?: string) =>
@@ -51,7 +54,7 @@ async function request<T>(
     headers["Authorization"] = sessionId;
   }
 
-  if (process.env.NODE_ENV === "development") {
+  if (process.env.NODE_ENV === "development" && !endpoint.startsWith("/Auth/")) {
     console.info(`[.NET API] ${options.method ?? "GET"} ${url}`, {
       body: options.body ? JSON.parse(options.body as string) : undefined,
     });
@@ -67,20 +70,22 @@ async function request<T>(
     throw error;
   }
 
-  // Parsed once for the trace; the branches below keep their own parsing.
-  if (trace) {
-    let body: unknown = text;
+  let body: unknown = text;
+  if (text) {
     try {
-      body = text ? JSON.parse(text) : null;
+      body = JSON.parse(text);
     } catch {
-      // keep as text
+      // Plain text is also a valid API response.
     }
-    const sessionExpired = text === "Invalid Session or Session Expired";
-    recordCall(sessionExpired ? 401 : response.status, response.ok && !sessionExpired, body);
   }
 
-  // Check for session errors (API returns 200 with error text)
-  if (text === "Invalid Session or Session Expired") {
+  const sessionExpired = text === "Invalid Session or Session Expired";
+  if (trace) {
+    recordCall(sessionExpired ? 401 : response.status, response.ok && !sessionExpired, text ? body : null);
+  }
+
+  // The API can return session errors with a successful HTTP status.
+  if (sessionExpired) {
     auth.clearSession();
     if (typeof window !== "undefined") {
       window.location.href = "/login";
@@ -88,47 +93,18 @@ async function request<T>(
     throw new ApiError(401, "Session expired", text);
   }
 
-  // Handle HTTP errors
   if (!response.ok) {
-    let errorData: unknown = text;
-    try {
-      errorData = JSON.parse(text);
+    if (!skipErrorLogForStatuses?.includes(response.status)) {
       console.error("API Error Response:", {
         status: response.status,
         url,
-        data: errorData
-      });
-    } catch {
-      // Keep as text
-      console.error("API Error (non-JSON):", {
-        status: response.status,
-        url,
-        text
+        data: body,
       });
     }
-    
-    // Handle session expiration on 400/401/403 status codes
-    // API returns 400 with "Invalid Session or Session Expired" text
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
-      if (text === "Invalid Session or Session Expired") {
-        auth.clearSession();
-        if (typeof window !== "undefined") {
-          window.location.href = "/login";
-        }
-      }
-    }
-    
-    throw new ApiError(response.status, `API Error: ${response.status}`, errorData);
+    throw new ApiError(response.status, `API Error: ${response.status}`, body);
   }
 
-  // Parse successful response
-  if (!text) return undefined as T;
-  
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return text as T;
-  }
+  return (text ? body : undefined) as T;
 }
 
 export const apiClient = {

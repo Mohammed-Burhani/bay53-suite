@@ -11,6 +11,7 @@ import {
 } from "@/lib/store";
 import { InvoiceItem } from "@/lib/types";
 import { Card } from "@/components/ui/card";
+import { ProductThumbnail } from "@/components/pos/ProductThumbnail";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -63,7 +64,7 @@ const USE_SUPABASE = !!process.env.NEXT_PUBLIC_POS_SUPABASE_URL;
 export default function POSPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { tenantId, tenantName } = useTenant();
+  const { tenantId, tenantName, membershipId } = useTenant();
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState<CartItem[]>([]);
   const [selectedPartyId, setSelectedPartyId] = useState<string>("walk-in");
@@ -73,7 +74,7 @@ export default function POSPage() {
   const [lastSale, setLastSale] = useState<ReceiptData | null>(null);
 
   // Supabase or Zustand fallback
-  const { data: supabaseProducts } = usePOSProducts(tenantId);
+  const { data: supabaseProducts } = usePOSProducts();
   const { data: supabaseCustomers } = usePOSCustomers(tenantId);
   const createTransaction = useCreatePOSTransaction(tenantId);
 
@@ -105,6 +106,7 @@ export default function POSPage() {
       stock: p.stock,
       gstRate: Number(p.gst_rate),
       hsnCode: p.hsn_code,
+      imageUrl: p.image_url,
       isActive: p.is_active,
     })) : 
     zustandProducts;
@@ -120,13 +122,12 @@ export default function POSPage() {
     zustandCustomers;
 
   const categories = useMemo(() => {
-    const cats = new Set(products.filter(p => p.isActive && p.stock > 0).map(p => p.category));
+    const cats = new Set(products.filter(p => p.stock > 0).map(p => p.category));
     return ["all", ...Array.from(cats)];
   }, [products]);
 
   const filteredProducts = products.filter(
     (p) =>
-      p.isActive &&
       p.stock > 0 &&
       (categoryFilter === "all" || p.category === categoryFilter) &&
       (p.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -137,6 +138,10 @@ export default function POSPage() {
   const addToCart = (productId: string) => {
     const product = products.find((p) => p.id === productId);
     if (!product) return;
+    if (product.isActive === false) {
+      toast.error("This product is inactive.");
+      return;
+    }
 
     setCart((prev) => {
       const existing = prev.find((item) => item.productId === productId);
@@ -265,10 +270,21 @@ export default function POSPage() {
     const sgst = totals.totalGst / 2;
 
     if (USE_SUPABASE) {
+      const registerProductIds = new Set(
+        supabaseProducts
+          ?.filter((product) => product.tenant_id === tenantId && product.is_active !== false)
+          .map((product) => product.id)
+      );
+      if (cart.some((item) => !registerProductIds.has(item.productId))) {
+        toast.error("Some products in this cart cannot be sold at this register.");
+        return;
+      }
+
       // Use Supabase
       try {
         const tx = await createTransaction.mutateAsync({
           tenant_id: tenantId,
+          cashier_id: membershipId,
           customer_id: selectedPartyId === "walk-in" ? undefined : selectedPartyId,
           customer_name: customerName,
           payment_mode: paymentMode,
@@ -470,6 +486,7 @@ export default function POSPage() {
                       {product.stock}
                     </Badge>
                   </div>
+                  <ProductThumbnail url={product.imageUrl} className="mb-2 aspect-[4/3] w-full" />
                   <p className="text-sm font-medium leading-tight line-clamp-2 mb-1">{product.name}</p>
                   {product.brand && (
                     <p className="text-xs text-muted-foreground truncate">{product.brand}</p>
@@ -486,6 +503,16 @@ export default function POSPage() {
                 </button>
               ))}
             </div>
+            {filteredProducts.some((product) => product.imageUrl) && (
+              <a
+                href="/pos/grocery-photo-credits.html"
+                target="_blank"
+                rel="noreferrer"
+                className="mt-4 inline-block text-xs text-muted-foreground underline"
+              >
+                Photo credits
+              </a>
+            )}
             {filteredProducts.length === 0 && (
               <div className="flex flex-col items-center justify-center py-20 text-muted-foreground">
                 <ShoppingCart className="h-10 w-10 mb-3 opacity-30" />
