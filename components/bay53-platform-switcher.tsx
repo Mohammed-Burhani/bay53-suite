@@ -214,9 +214,11 @@ function PlatformPopoverContent({
             <span className="text-sm font-semibold text-white truncate">
               {session.user.first_Name} {session.user.lastname}
             </span>
-            <span className="text-xs text-sidebar-foreground/50 truncate">
-              {session.company.compName}
-            </span>
+            {session.company?.compName && (
+              <span className="text-xs text-sidebar-foreground/50 truncate">
+                {session.company.compName}
+              </span>
+            )}
           </div>
         </div>
       )}

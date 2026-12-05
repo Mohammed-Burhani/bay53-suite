@@ -75,8 +75,12 @@ export const reportsService = {
   // Invoice Type API
   searchInvoiceTypes: async (payload: InvoiceTypeSearchPayload) => {
     try {
-      const result = await apiClient.post<InvoiceType[] | { list: InvoiceType[] }>("/InvoiceType/Search", payload);
-      const types = Array.isArray(result) ? result : result.list;
+      const result = await apiClient.post<InvoiceType[] | { list: InvoiceType[] }>(
+        "/InvoiceType/Search",
+        payload,
+        { skipErrorLogForStatuses: [404] },
+      );
+      const types = Array.isArray(result) ? result : result?.list;
       const options = new Map(INVOICE_TYPE_OPTIONS.map((type) => [type.invTypeId, type]));
       for (const type of types ?? []) {
         const id = Number(type.invTypeId);
