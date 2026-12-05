@@ -77,16 +77,11 @@ export interface VerifyOtpPayload {
   otp: string;
 }
 
-export interface VerifyOtpResponse {
-  user: AuthUser;
-  company: AuthCompany;
-  roles: AuthRole[];
-  rights: AuthRight[];
-}
+export type VerifyOtpResponse = LoginResponse;
 
 export interface AuthSession {
   user: AuthUser;
-  company: AuthCompany;
+  company: AuthCompany | null;
   roles: AuthRole[];
   rights: AuthRight[];
 }

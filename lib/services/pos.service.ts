@@ -175,19 +175,19 @@ export interface StockMovementWithProduct extends StockMovement {
 }
 
 class POSService {
-  public client = getPOSClient(); // Made public for hooks access
+  get client() {
+    return getPOSClient();
+  }
 
   // =====================================================
   // PRODUCTS
   // =====================================================
 
   async getProducts(tenantId: string): Promise<Product[]> {
-    const { data, error} = await this.client
+    const { data, error } = await this.client
       .from('products')
       .select('*')
-      .eq('tenant_id', tenantId)
-      .eq('is_active', true)
-      .order('name');
+      .eq('tenant_id', tenantId);
 
     if (error) throw error;
     return data || [];
@@ -236,30 +236,21 @@ class POSService {
     return data;
   }
 
-  async searchProducts(
-    tenantId: string,
-    searchTerm: string
-  ): Promise<Product[]> {
+  async searchProducts(searchTerm: string): Promise<Product[]> {
     const { data, error } = await this.client
       .from('products')
       .select('*')
-      .eq('tenant_id', tenantId)
-      .eq('is_active', true)
       .or(`name.ilike.%${searchTerm}%,sku.ilike.%${searchTerm}%,barcode.eq.${searchTerm}`)
-      .order('name')
       .limit(50);
 
     if (error) throw error;
     return data || [];
   }
 
-  async getLowStockProducts(tenantId: string): Promise<Product[]> {
+  async getLowStockProducts(): Promise<Product[]> {
     const { data, error } = await this.client
-      .from('products')
+      .from('vw_low_stock_products')
       .select('*')
-      .eq('tenant_id', tenantId)
-      .eq('is_active', true)
-      .filter('stock', 'lte', 'min_stock')
       .order('stock');
 
     if (error) throw error;
@@ -338,6 +329,7 @@ class POSService {
 
     // Insert transaction items
     const itemsToInsert = input.items.map((item) => ({
+      tenant_id: input.tenant_id,
       transaction_id: transaction.id,
       product_id: item.product_id,
       product_name: item.product_name,
