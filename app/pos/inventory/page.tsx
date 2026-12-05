@@ -48,6 +48,7 @@ import { useTenant } from "@/lib/contexts/TenantContext";
 import { usePOSProducts, useAddProduct, useUpdateProduct, useDeleteProduct } from "@/lib/hooks/usePOSInventory";
 import { StockAdjustmentsPanel } from "@/components/pos/StockAdjustmentsPanel";
 import { OpeningStockPanel } from "@/components/pos/OpeningStockPanel";
+import { ProductThumbnail } from "@/components/pos/ProductThumbnail";
 import { Product } from "@/lib/services/pos.service";
 import { formatCurrency } from "@/lib/store";
 import { Formik, Form, Field, ErrorMessage, useFormikContext } from "formik";
@@ -100,10 +101,10 @@ export default function POSInventoryPage() {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [barcodeProduct, setBarcodeProduct] = useState<Product | null>(null);
 
-  const { data: products = [], isLoading } = usePOSProducts(tenantId);
-  const addProduct = useAddProduct(tenantId);
-  const updateProduct = useUpdateProduct(tenantId);
-  const deleteProduct = useDeleteProduct(tenantId);
+  const { data: products = [], isLoading } = usePOSProducts();
+  const addProduct = useAddProduct();
+  const updateProduct = useUpdateProduct();
+  const deleteProduct = useDeleteProduct();
 
   const validationSchema = useMemo(
     () => makeProductSchema(products, editingProduct?.id),
@@ -122,7 +123,7 @@ export default function POSInventoryPage() {
         p.sku.toLowerCase().includes(search.toLowerCase()) ||
         (p.barcode && p.barcode.includes(search));
       const matchesCategory = categoryFilter === "all" || p.category === categoryFilter;
-      return matchesSearch && matchesCategory && p.is_active;
+      return matchesSearch && matchesCategory;
     });
   }, [products, search, categoryFilter]);
 
@@ -207,10 +208,22 @@ export default function POSInventoryPage() {
           </div>
         </div>
         {mode === "products" && (
-          <Button onClick={openAdd} className="gap-2">
-            <Plus className="h-4 w-4" />
-            Add Product
-          </Button>
+          <div className="flex items-center gap-3">
+            {products.some((product) => product.image_url) && (
+              <a
+                href="/pos/grocery-photo-credits.html"
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs text-muted-foreground underline"
+              >
+                Photo credits
+              </a>
+            )}
+            <Button onClick={openAdd} className="gap-2">
+              <Plus className="h-4 w-4" />
+              Add Product
+            </Button>
+          </div>
         )}
       </div>
 
@@ -340,11 +353,14 @@ export default function POSInventoryPage() {
               filtered.map((product) => (
                 <TableRow key={product.id}>
                   <TableCell>
-                    <div>
-                      <p className="font-medium">{product.name}</p>
-                      {product.brand && (
-                        <p className="text-xs text-muted-foreground">{product.brand}</p>
-                      )}
+                    <div className="flex items-center gap-3">
+                      <ProductThumbnail url={product.image_url} className="size-10" />
+                      <div>
+                        <p className="font-medium">{product.name}</p>
+                        {product.brand && (
+                          <p className="text-xs text-muted-foreground">{product.brand}</p>
+                        )}
+                      </div>
                     </div>
                   </TableCell>
                   <TableCell className="font-mono text-xs">
