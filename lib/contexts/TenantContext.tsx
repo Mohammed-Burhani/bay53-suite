@@ -4,22 +4,15 @@ import { createContext, useContext, ReactNode } from "react";
 
 interface TenantContextValue {
   tenantId: string;
-  tenantName?: string;
+  tenantName: string;
+  membershipId: string;
 }
 
 const TenantContext = createContext<TenantContextValue | null>(null);
 
-export function TenantProvider({ 
-  children, 
-  tenantId,
-  tenantName 
-}: { 
-  children: ReactNode;
-  tenantId: string;
-  tenantName?: string;
-}) {
+export function TenantProvider({ children, ...tenant }: TenantContextValue & { children: ReactNode }) {
   return (
-    <TenantContext.Provider value={{ tenantId, tenantName }}>
+    <TenantContext.Provider value={tenant}>
       {children}
     </TenantContext.Provider>
   );
@@ -27,12 +20,6 @@ export function TenantProvider({
 
 export function useTenant() {
   const context = useContext(TenantContext);
-  if (!context) {
-    // Return seeded demo tenant ID
-    return { 
-      tenantId: '00000000-0000-0000-0000-000000000001', 
-      tenantName: 'Demo Store' 
-    };
-  }
+  if (!context) throw new Error("POS tenant is unavailable");
   return context;
 }

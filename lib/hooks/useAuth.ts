@@ -9,6 +9,7 @@ import { authService } from "@/lib/api/auth.service";
 import { auth } from "@/lib/auth";
 import { createClient } from "@/supabase/client";
 import { onboardingService } from "@/lib/services/onboarding.service";
+import { clearPOSSession, preparePOSSession } from "@/lib/pos/session";
 import type { AuthSession, LoginPayload, VerifyOtpPayload, CompanySetupPayload } from "@/lib/types/auth.types";
 
 export function useSession(): AuthSession | null {
@@ -21,7 +22,7 @@ export function useLogin() {
 
   return useMutation({
     mutationFn: (payload: LoginPayload) => authService.login(payload),
-    onSuccess: async (data, variables) => {
+    onSuccess: (data) => {
       // TODO: OTP generation temporarily disabled due to API errors
       // Redirecting directly to dashboard for now
       
@@ -36,6 +37,7 @@ export function useLogin() {
       auth.setSession(session);
       queryClient.setQueryData(["auth", "session"], session);
       router.push("/erp/dashboard");
+      void preparePOSSession(session).catch((error) => console.warn("POS provisioning failed:", error));
       
       /* COMMENTED OUT: OTP flow with API errors
       try {
@@ -73,6 +75,7 @@ export function useVerifyOtp() {
       auth.setSession(session);
       queryClient.setQueryData(["auth", "session"], session);
       router.push("/erp/dashboard");
+      void preparePOSSession(session).catch((error) => console.warn("POS provisioning failed:", error));
     },
   });
 }
@@ -97,6 +100,7 @@ export function useLogout() {
 
   return () => {
     auth.clearSession();
+    clearPOSSession();
     queryClient.clear();
     router.push("/login");
   };
