@@ -4,7 +4,7 @@
 import { auth } from "@/lib/auth";
 import { captureResponse, responseMessage, type ActivityTrace } from "@/lib/activity-log/recorder";
 
-const BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "https://bay53service.bay53.com/api";
+export const ERP_API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "https://bay53service.bay53.com/api").replace(/\/$/, "");
 
 export class ApiError extends Error {
   constructor(
@@ -27,7 +27,7 @@ async function request<T>(
   endpoint: string,
   { trace, skipErrorLogForStatuses, ...options }: ApiRequestOptions = {}
 ): Promise<T> {
-  const url = `${BASE_URL}${endpoint}`;
+  const url = `${ERP_API_BASE_URL}${endpoint}`;
   const method = options.method ?? "GET";
   const startedAt = Date.now();
   const recordCall = (status: number | null, ok: boolean, body: unknown, message?: string) =>
@@ -54,7 +54,7 @@ async function request<T>(
     headers["Authorization"] = sessionId;
   }
 
-  if (process.env.NODE_ENV === "development") {
+  if (process.env.NODE_ENV === "development" && !endpoint.startsWith("/Auth/")) {
     console.info(`[.NET API] ${options.method ?? "GET"} ${url}`, {
       body: options.body ? JSON.parse(options.body as string) : undefined,
     });

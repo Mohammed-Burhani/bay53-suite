@@ -7,20 +7,20 @@ import {
   OpeningStockInput,
 } from "@/lib/services/pos.service";
 import { toast } from "sonner";
+import { useTenant } from "@/lib/contexts/TenantContext";
 
-// Tenant context - get from auth or props
-// Using seeded demo tenant ID
-const DEMO_TENANT_ID = "00000000-0000-0000-0000-000000000001";
+const posProductsQueryKey = ["pos-products"] as const;
 
-export function usePOSProducts(tenantId: string = DEMO_TENANT_ID) {
+export function usePOSProducts() {
+  const { tenantId } = useTenant();
   return useQuery({
-    queryKey: ['pos-products', tenantId],
+    queryKey: [...posProductsQueryKey, tenantId],
     queryFn: () => posService.getProducts(tenantId),
     staleTime: 30000, // 30s
   });
 }
 
-export function usePOSCustomers(tenantId: string = DEMO_TENANT_ID) {
+export function usePOSCustomers(tenantId: string) {
   return useQuery({
     queryKey: ['pos-customers', tenantId],
     queryFn: () => posService.getCustomers(tenantId),
@@ -29,7 +29,7 @@ export function usePOSCustomers(tenantId: string = DEMO_TENANT_ID) {
 }
 
 export function usePOSTransactions(
-  tenantId: string = DEMO_TENANT_ID,
+  tenantId: string,
   options?: Parameters<typeof posService.getTransactions>[1]
 ) {
   return useQuery({
@@ -38,13 +38,13 @@ export function usePOSTransactions(
   });
 }
 
-export function useCreatePOSTransaction(tenantId: string = DEMO_TENANT_ID) {
+export function useCreatePOSTransaction(tenantId: string) {
   const queryClient = useQueryClient();
   
   return useMutation({
     mutationFn: (input: CreateTransactionInput) => posService.createTransaction(input),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['pos-products', tenantId] });
+      queryClient.invalidateQueries({ queryKey: posProductsQueryKey });
       queryClient.invalidateQueries({ queryKey: ['pos-transactions', tenantId] });
       toast.success('Transaction completed successfully');
     },
@@ -54,7 +54,7 @@ export function useCreatePOSTransaction(tenantId: string = DEMO_TENANT_ID) {
   });
 }
 
-export function useAddProduct(tenantId: string = DEMO_TENANT_ID) {
+export function useAddProduct() {
   const queryClient = useQueryClient();
   
   return useMutation({
@@ -69,7 +69,7 @@ export function useAddProduct(tenantId: string = DEMO_TENANT_ID) {
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['pos-products', tenantId] });
+      queryClient.invalidateQueries({ queryKey: posProductsQueryKey });
       toast.success('Product added successfully');
     },
     onError: (error: Error) => {
@@ -78,7 +78,7 @@ export function useAddProduct(tenantId: string = DEMO_TENANT_ID) {
   });
 }
 
-export function useUpdateProduct(tenantId: string = DEMO_TENANT_ID) {
+export function useUpdateProduct() {
   const queryClient = useQueryClient();
   
   return useMutation({
@@ -94,7 +94,7 @@ export function useUpdateProduct(tenantId: string = DEMO_TENANT_ID) {
       return data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['pos-products', tenantId] });
+      queryClient.invalidateQueries({ queryKey: posProductsQueryKey });
       toast.success('Product updated successfully');
     },
     onError: (error: Error) => {
@@ -103,7 +103,7 @@ export function useUpdateProduct(tenantId: string = DEMO_TENANT_ID) {
   });
 }
 
-export function useDeleteProduct(tenantId: string = DEMO_TENANT_ID) {
+export function useDeleteProduct() {
   const queryClient = useQueryClient();
   
   return useMutation({
@@ -116,7 +116,7 @@ export function useDeleteProduct(tenantId: string = DEMO_TENANT_ID) {
       if (error) throw error;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['pos-products', tenantId] });
+      queryClient.invalidateQueries({ queryKey: posProductsQueryKey });
       toast.success('Product deleted successfully');
     },
     onError: (error: Error) => {
@@ -130,7 +130,7 @@ export function useDeleteProduct(tenantId: string = DEMO_TENANT_ID) {
 // =====================================================
 
 export function useStockMovements(
-  tenantId: string = DEMO_TENANT_ID,
+  tenantId: string,
   options?: { productId?: string; movementType?: string; limit?: number }
 ) {
   return useQuery({
@@ -145,13 +145,13 @@ export function useStockMovements(
  * Positive adds stock (e.g. receiving goods), negative removes it
  * (e.g. damage / shrinkage). Creates an 'adjustment' stock movement.
  */
-export function useAdjustStock(tenantId: string = DEMO_TENANT_ID) {
+export function useAdjustStock(tenantId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: (input: StockAdjustmentInput) => posService.adjustStock(input),
     onSuccess: (movement) => {
-      queryClient.invalidateQueries({ queryKey: ["pos-products", tenantId] });
+      queryClient.invalidateQueries({ queryKey: posProductsQueryKey });
       queryClient.invalidateQueries({ queryKey: ["stock-movements", tenantId] });
       const verb = movement.quantity >= 0 ? "added to" : "removed from";
       toast.success(
@@ -168,13 +168,13 @@ export function useAdjustStock(tenantId: string = DEMO_TENANT_ID) {
  * Open Stock mode — set a product's opening balance to an absolute value.
  * Creates an 'opening' stock movement and syncs products.stock.
  */
-export function useSetOpeningStock(tenantId: string = DEMO_TENANT_ID) {
+export function useSetOpeningStock(tenantId: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: (input: OpeningStockInput) => posService.setOpeningStock(input),
     onSuccess: (movement) => {
-      queryClient.invalidateQueries({ queryKey: ["pos-products", tenantId] });
+      queryClient.invalidateQueries({ queryKey: posProductsQueryKey });
       queryClient.invalidateQueries({ queryKey: ["stock-movements", tenantId] });
       toast.success(`Opening stock set to ${movement.stock_after}`);
     },
