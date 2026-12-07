@@ -51,6 +51,7 @@ export const ROUTE_CONFIG: Record<string, { title: string; icon?: string }> = {
   "/pos": { title: "POS" },
   "/pos/inventory": { title: "POS Inventory" },
   "/pos/history": { title: "POS History" },
+  "/pos/customers": { title: "Customers" },
 
   // CRM
   "/crm/dashboard": { title: "CRM Dashboard" },
@@ -67,5 +68,7 @@ export const ROUTE_CONFIG: Record<string, { title: string; icon?: string }> = {
 };
 
 export function getRouteTitle(path: string): string {
+  // Dynamic routes would otherwise show the raw record id as the tab title.
+  if (path.startsWith("/pos/customers/")) return "Customer Profile";
   return ROUTE_CONFIG[path]?.title || path.split("/").pop()?.replace(/-/g, " ") || "Page";
 }
