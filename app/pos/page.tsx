@@ -16,13 +16,6 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
   Search,
   Plus,
   Minus,
@@ -40,6 +33,8 @@ import {
   Download,
   CheckCircle2,
   Camera,
+  UserPlus,
+  Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useTenant } from "@/lib/contexts/TenantContext";
@@ -52,6 +47,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { printReceipt, downloadReceiptPdf, type ReceiptData } from "@/lib/utils/pos-print";
+import { CustomerFormDialog } from "@/components/pos/CustomerFormDialog";
+import { CustomerPicker } from "@/components/pos/CustomerPicker";
+import { usePOSCustomerPrototype } from "@/lib/stores/pos-customer-prototype";
 
 interface CartItem extends InvoiceItem {
   maxStock: number;
@@ -71,6 +69,10 @@ export default function POSPage() {
   const [discount, setDiscount] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [lastSale, setLastSale] = useState<ReceiptData | null>(null);
+
+  const [addCustomerOpen, setAddCustomerOpen] = useState(false);
+  const prototypeCustomers = usePOSCustomerPrototype((s) => s.customers);
+  const addPrototypeReceipt = usePOSCustomerPrototype((s) => s.addReceipt);
 
   // Supabase or Zustand fallback
   const { data: supabaseProducts } = usePOSProducts(tenantId);
@@ -109,7 +111,7 @@ export default function POSPage() {
     })) : 
     zustandProducts;
 
-  const customers = USE_SUPABASE && supabaseCustomers ?
+  const savedCustomers = USE_SUPABASE && supabaseCustomers ?
     supabaseCustomers.map(c => ({
       id: c.id,
       name: c.name,
@@ -118,6 +120,17 @@ export default function POSPage() {
       gstin: c.gstin,
     })) :
     zustandCustomers;
+
+  // Prototype: sample and newly added customers are selectable next to saved ones.
+  // They don't exist in the database, so they are never sent as customer_id.
+  const newCustomers = prototypeCustomers
+    .map((c) => ({ id: c.id, name: c.name, phone: c.phone || "", email: c.email, gstin: c.gstin || undefined }));
+  const customers = [...newCustomers, ...savedCustomers];
+  const isPrototypeCustomer = prototypeCustomers.some((c) => c.id === selectedPartyId);
+
+  const linkToPrototypeCustomer = (receipt: ReceiptData) => {
+    if (isPrototypeCustomer) addPrototypeReceipt({ ...receipt, customerId: selectedPartyId });
+  };
 
   const categories = useMemo(() => {
     const cats = new Set(products.filter(p => p.isActive && p.stock > 0).map(p => p.category));
@@ -269,7 +282,7 @@ export default function POSPage() {
       try {
         const tx = await createTransaction.mutateAsync({
           tenant_id: tenantId,
-          customer_id: selectedPartyId === "walk-in" ? undefined : selectedPartyId,
+          customer_id: selectedPartyId === "walk-in" || isPrototypeCustomer ? undefined : selectedPartyId,
           customer_name: customerName,
           payment_mode: paymentMode,
           items: cart.map((item) => ({
@@ -294,9 +307,9 @@ export default function POSPage() {
           amount_paid: totals.grandTotal,
         });
 
-        setLastSale(
-          buildReceiptFromCart(tx.transaction_number, customerName, party?.gstin, cgst, sgst)
-        );
+        const receipt = buildReceiptFromCart(tx.transaction_number, customerName, party?.gstin, cgst, sgst);
+        linkToPrototypeCustomer(receipt);
+        setLastSale(receipt);
         setCart([]);
         setDiscount(0);
         setSelectedPartyId("walk-in");
@@ -338,9 +351,9 @@ export default function POSPage() {
       });
 
       toast.success(`Sale of ${formatCurrency(totals.grandTotal)} completed!`);
-      setLastSale(
-        buildReceiptFromCart(newInvoice.invoiceNumber, customerName, party?.gstin, cgst, sgst)
-      );
+      const receipt = buildReceiptFromCart(newInvoice.invoiceNumber, customerName, party?.gstin, cgst, sgst);
+      linkToPrototypeCustomer(receipt);
+      setLastSale(receipt);
       setCart([]);
       setDiscount(0);
       setSelectedPartyId("walk-in");
@@ -400,6 +413,15 @@ export default function POSPage() {
           >
             <Camera className="h-4 w-4" />
             Bill Upload
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => router.push("/pos/customers")}
+            className="gap-2"
+          >
+            <Users className="h-4 w-4" />
+            Customers
           </Button>
           <Button
             variant="outline"
@@ -521,19 +543,17 @@ export default function POSPage() {
             </div>
             <div className="flex items-center gap-2">
               <User className="h-4 w-4 text-muted-foreground shrink-0" />
-              <Select value={selectedPartyId} onValueChange={setSelectedPartyId}>
-                <SelectTrigger className="h-9 text-sm">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="walk-in">Walk-in Customer</SelectItem>
-                  {customers.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>
-                      {c.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <CustomerPicker customers={customers} value={selectedPartyId} onChange={setSelectedPartyId} />
+              <Button
+                variant="outline"
+                size="icon"
+                className="h-9 w-9 shrink-0"
+                title="Add new customer"
+                aria-label="Add new customer"
+                onClick={() => setAddCustomerOpen(true)}
+              >
+                <UserPlus className="h-4 w-4" />
+              </Button>
             </div>
           </div>
 
@@ -694,6 +714,12 @@ export default function POSPage() {
           )}
         </div>
       </div>
+
+      <CustomerFormDialog
+        open={addCustomerOpen}
+        onOpenChange={setAddCustomerOpen}
+        onSaved={(customer) => setSelectedPartyId(customer.id)}
+      />
 
       {/* Post-sale receipt dialog */}
       <Dialog open={!!lastSale} onOpenChange={(open) => !open && setLastSale(null)}>

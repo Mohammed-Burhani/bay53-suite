@@ -12,6 +12,7 @@ import {
   ChevronRight,
   ChevronDown,
   History,
+  Users,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
@@ -48,6 +49,7 @@ const NAV_MODULES: NavModule[] = [
     activeBg: "bg-teal-500/20",
     subItems: [
       { href: "/pos", label: "POS Terminal", icon: ShoppingCart },
+      { href: "/pos/customers", label: "Customers", icon: Users },
       { href: "/pos/inventory", label: "Inventory", icon: Package },
       { href: "/pos/history", label: "POS History", icon: Receipt },
     ],
