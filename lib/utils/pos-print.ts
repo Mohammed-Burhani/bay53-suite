@@ -531,7 +531,7 @@ function receiptPageCss(): string {
     .r-totals { font-size: 8.5pt; }
     .trow { padding: 0.3mm 0; }
     .trow.grand { font-size: 11pt; font-weight: 700; border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 1mm 0; margin: 1mm 0; }
-    .r-footer { text-align: center; font-size: 9pt; margin-top: 2mm; }
+    .r-footer { text-align: center; font-size: 9pt; margin-top: 2mm; white-space: pre-line; }
     .r-footer.small { font-size: 7.5pt; margin-top: 0.5mm; }
     @media screen {
       body { padding: 16px; background: #e5e7eb; }
@@ -592,6 +592,24 @@ type ReceiptRow =
   | { kind: "sep" }
   | { kind: "gap"; h: number };
 
+/** Break text into lines of at most `max` characters, keeping its own line breaks. */
+function wrapText(text: string, max: number): string[] {
+  return text.split("\n").flatMap((paragraph) => {
+    const lines: string[] = [];
+    let line = "";
+    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+      if (line && line.length + word.length + 1 > max) {
+        lines.push(line);
+        line = word;
+      } else {
+        line = line ? `${line} ${word}` : word;
+      }
+    }
+    if (line) lines.push(line);
+    return lines;
+  });
+}
+
 function buildReceiptRows(r: ReceiptData): ReceiptRow[] {
   const rows: ReceiptRow[] = [];
   rows.push({ kind: "text", text: r.storeName, size: 13, bold: true, align: "center", font: "helvetica" });
@@ -625,7 +643,9 @@ function buildReceiptRows(r: ReceiptData): ReceiptRow[] {
   rows.push({ kind: "lr", left: "TOTAL", right: inrPdf(r.grandTotal), size: 11, bold: true });
   rows.push({ kind: "lr", left: `Paid (${prettyPayment(r.paymentMode)})`, right: inrPdf(r.amountPaid), size: 8.5 });
   rows.push({ kind: "sep" });
-  rows.push({ kind: "text", text: r.footerNote || "Thank you for your purchase!", size: 9, align: "center", font: "helvetica" });
+  for (const line of wrapText(r.footerNote || "Thank you for your purchase!", 44)) {
+    rows.push({ kind: "text", text: line, size: 8, align: "center", font: "helvetica" });
+  }
   rows.push({ kind: "text", text: `${r.items.length} item(s)`, size: 7.5, align: "center", font: "helvetica" });
   return rows;
 }

@@ -2,6 +2,8 @@
 
 import { useState, useMemo } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { usePOSInvoicePrototype } from "@/lib/stores/pos-invoice-prototype";
 import { useQuery } from "@tanstack/react-query";
 import { getInvoices, formatCurrency } from "@/lib/store";
 import type { Invoice } from "@/lib/types";
@@ -58,7 +60,7 @@ import {
   Building2,
   RefreshCw,
 } from "lucide-react";
-import { format } from "date-fns";
+import { format, startOfMonth, subMonths } from "date-fns";
 import { toast } from "sonner";
 import { ContextMenu, ContextMenuItem } from "@/components/ui/context-menu";
 
@@ -85,6 +87,13 @@ export default function POSHistoryPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const storeName = tenantName || "My Store";
+
+  const invoices = usePOSInvoicePrototype((s) => s.invoices);
+  const invoiceByReceipt = new Map(
+    invoices
+      .filter((i) => i.tenantId === tenantId && !i.cancelled)
+      .flatMap((i) => i.receipts.map((r) => [r.id, i] as const))
+  );
 
   // --- Data sources ---------------------------------------------------------
   const {
@@ -157,13 +166,14 @@ export default function POSHistoryPage() {
       today.setHours(0, 0, 0, 0);
       const weekAgo = new Date(today);
       weekAgo.setDate(weekAgo.getDate() - 7);
-      const monthAgo = new Date(today);
-      monthAgo.setMonth(monthAgo.getMonth() - 1);
+      // The previous calendar month only, e.g. all of November while in December.
+      const thisMonthStart = startOfMonth(today);
+      const previousMonthStart = subMonths(thisMonthStart, 1);
 
       let matchesDate = true;
       if (dateFilter === "today") matchesDate = rowDate >= today;
       else if (dateFilter === "week") matchesDate = rowDate >= weekAgo;
-      else if (dateFilter === "month") matchesDate = rowDate >= monthAgo;
+      else if (dateFilter === "month") matchesDate = rowDate >= previousMonthStart && rowDate < thisMonthStart;
 
       const matchesPayment = paymentFilter === "all" || row.paymentMode === paymentFilter;
 
@@ -351,7 +361,7 @@ export default function POSHistoryPage() {
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10">
               <Receipt className="h-4 w-4 text-primary" />
             </div>
-            <h1 className="text-lg font-semibold">POS History</h1>
+            <h1 className="text-lg font-semibold">Receipts</h1>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -424,7 +434,7 @@ export default function POSHistoryPage() {
             </div>
             <div className="flex gap-2">
               <Select value={dateFilter} onValueChange={(v: "all" | "today" | "week" | "month") => setDateFilter(v)}>
-                <SelectTrigger className="w-[140px]">
+                <SelectTrigger className="w-[190px]">
                   <Calendar className="h-4 w-4 mr-2" />
                   <SelectValue />
                 </SelectTrigger>
@@ -432,11 +442,11 @@ export default function POSHistoryPage() {
                   <SelectItem value="all">All Time</SelectItem>
                   <SelectItem value="today">Today</SelectItem>
                   <SelectItem value="week">Last 7 Days</SelectItem>
-                  <SelectItem value="month">Last Month</SelectItem>
+                  <SelectItem value="month">Previous Month</SelectItem>
                 </SelectContent>
               </Select>
               <Select value={paymentFilter} onValueChange={setPaymentFilter}>
-                <SelectTrigger className="w-[140px]">
+                <SelectTrigger className="w-[190px]">
                   <Filter className="h-4 w-4 mr-2" />
                   <SelectValue />
                 </SelectTrigger>
@@ -458,7 +468,8 @@ export default function POSHistoryPage() {
             <TableHeader>
               <TableRow>
                 <TableHead className="w-[150px]">Date &amp; Time</TableHead>
-                <TableHead>Bill / Customer</TableHead>
+                <TableHead>Customer</TableHead>
+                <TableHead>Bill No</TableHead>
                 <TableHead className="text-right">Amount</TableHead>
                 <TableHead className="text-center">Payment</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
@@ -467,13 +478,13 @@ export default function POSHistoryPage() {
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="h-32 text-center text-muted-foreground">
+                  <TableCell colSpan={6} className="h-32 text-center text-muted-foreground">
                     Loading transactions…
                   </TableCell>
                 </TableRow>
               ) : filteredRows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="h-32 text-center">
+                  <TableCell colSpan={6} className="h-32 text-center">
                     <div className="flex flex-col items-center gap-2 text-muted-foreground">
                       <Receipt className="h-8 w-8 opacity-30" />
                       <p className="text-sm">No transactions found</p>
@@ -494,10 +505,18 @@ export default function POSHistoryPage() {
                           </span>
                         </TableCell>
                         <TableCell>
-                          <div>
-                            <p className="text-sm font-medium">{row.customerName}</p>
+                                                      <p className="text-sm font-medium">{row.customerName}</p>
+                        </TableCell>
+                        <TableCell>
                             <p className="text-xs text-muted-foreground font-mono">{row.number}</p>
-                          </div>
+                            {invoiceByReceipt.has(row.id) && (
+                              <Link
+                                href={`/pos/invoices?invoice=${encodeURIComponent(invoiceByReceipt.get(row.id)!.id)}`}
+                                className="mt-1 inline-block rounded-md bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary hover:underline"
+                              >
+                                Invoiced · {invoiceByReceipt.get(row.id)!.invoiceNumber}
+                              </Link>
+                            )}
                         </TableCell>
                         <TableCell className="text-right font-semibold">
                           {formatCurrency(row.grandTotal)}

@@ -29,7 +29,6 @@ interface Props {
 
 export function StockAdjustmentsPanel({ tenantId, products, isLoading }: Props) {
   const [productId, setProductId] = useState("");
-  const [direction, setDirection] = useState<"add" | "remove">("add");
   const [qty, setQty] = useState("");
   const [reason, setReason] = useState("");
 
@@ -49,21 +48,22 @@ export function StockAdjustmentsPanel({ tenantId, products, isLoading }: Props) 
   );
 
   const selected = products.find((p) => p.id === productId);
-  const numericQty = Math.floor(Number(qty)) || 0;
-  const delta = direction === "add" ? numericQty : -numericQty;
+  // Signed change: positive adds stock, negative removes it.
+  const delta = Math.trunc(Number(qty)) || 0;
+  const step = (by: number) => setQty(String(delta + by));
   const projected = selected ? selected.stock + delta : 0;
-  const wouldGoNegative = direction === "remove" && selected != null && projected < 0;
+  const wouldGoNegative = selected != null && projected < 0;
 
   const canSubmit =
-    !!productId && numericQty > 0 && !wouldGoNegative && !adjust.isPending;
+    !!productId && delta !== 0 && !wouldGoNegative && !adjust.isPending;
 
   const handleSubmit = async () => {
     if (!productId) {
       toast.error("Select a product to adjust");
       return;
     }
-    if (numericQty <= 0) {
-      toast.error("Enter a quantity greater than zero");
+    if (delta === 0) {
+      toast.error("Add or remove at least one item");
       return;
     }
     if (wouldGoNegative) {
@@ -104,7 +104,10 @@ export function StockAdjustmentsPanel({ tenantId, products, isLoading }: Props) 
             <Combobox
               options={options}
               value={productId}
-              onValueChange={setProductId}
+              onValueChange={(id) => {
+                setProductId(id);
+                setQty("");
+              }}
               placeholder={isLoading ? "Loading products…" : "Select a product"}
               searchPlaceholder="Search by name or SKU…"
               emptyText="No products found"
@@ -112,39 +115,51 @@ export function StockAdjustmentsPanel({ tenantId, products, isLoading }: Props) 
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-sm font-medium">Adjustment Type</label>
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                variant={direction === "add" ? "default" : "outline"}
-                className="gap-1.5"
-                onClick={() => setDirection("add")}
-              >
-                <Plus className="h-4 w-4" />
+            <p className="text-sm font-medium">Update Quantity</p>
+            {/* Indicators only: they light up to show which way the stock is going. */}
+            <div className="grid grid-cols-2 gap-2 text-center text-sm font-medium select-none">
+              <div className={`rounded-md py-2 ${delta > 0 ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
                 Add
-              </Button>
-              <Button
-                type="button"
-                variant={direction === "remove" ? "default" : "outline"}
-                className="gap-1.5"
-                onClick={() => setDirection("remove")}
-              >
-                <Minus className="h-4 w-4" />
+              </div>
+              <div className={`rounded-md py-2 ${delta < 0 ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"}`}>
                 Remove
-              </Button>
+              </div>
             </div>
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-sm font-medium">Quantity</label>
-            <Input
-              type="number"
-              min={1}
-              step={1}
-              value={qty}
-              onChange={(e) => setQty(e.target.value)}
-              placeholder="0"
-            />
+            <label htmlFor="adjust-qty" className="text-sm font-medium">Quantity</label>
+            <div className="flex gap-2">
+              <Input
+                id="adjust-qty"
+                type="number"
+                step={1}
+                value={qty}
+                onChange={(e) => setQty(e.target.value)}
+                placeholder="0"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="shrink-0"
+                aria-label="Increase quantity"
+                onClick={() => step(1)}
+              >
+                <Plus className="h-4 w-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="shrink-0"
+                aria-label="Decrease quantity"
+                disabled={selected != null && projected <= 0}
+                onClick={() => step(-1)}
+              >
+                <Minus className="h-4 w-4" />
+              </Button>
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -160,13 +175,13 @@ export function StockAdjustmentsPanel({ tenantId, products, isLoading }: Props) 
           </div>
 
           {/* Live preview */}
-          {selected && numericQty > 0 && (
+          {selected && delta !== 0 && (
             <div className="flex items-center justify-center gap-3 rounded-lg border bg-muted/30 p-3 text-sm">
               <span className="font-semibold">{selected.stock}</span>
               <ArrowRight className="h-4 w-4 text-muted-foreground" />
               <span
                 className={
-                  wouldGoNegative
+                  delta < 0
                     ? "font-semibold text-destructive"
                     : "font-semibold text-emerald-600"
                 }
@@ -186,7 +201,7 @@ export function StockAdjustmentsPanel({ tenantId, products, isLoading }: Props) 
 
           {wouldGoNegative && (
             <p className="text-xs text-destructive">
-              Removing {numericQty} would drop stock below zero (current {selected?.stock}).
+              Removing {-delta} would drop stock below zero (current {selected?.stock}).
             </p>
           )}
 

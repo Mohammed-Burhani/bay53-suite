@@ -201,7 +201,7 @@ export default function POSInventoryPage() {
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <div>
-            <h1 className="text-2xl font-bold">POS Inventory</h1>
+            <h1 className="text-2xl font-bold">Products</h1>
             <p className="text-sm text-muted-foreground">
               Manage {products.length} products for your store
             </p>
