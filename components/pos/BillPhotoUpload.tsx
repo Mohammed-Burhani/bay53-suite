@@ -11,6 +11,7 @@ import {
   ArrowRight,
   Camera,
   CheckCircle2,
+  FileText,
   ImagePlus,
   Info,
   Loader2,
@@ -50,6 +51,7 @@ interface Bill {
   id: string;
   seq: number;
   preview?: string;
+  isPdf?: boolean;
   dims?: { w: number; h: number };
   status: BillStatus;
   error?: string;
@@ -142,12 +144,15 @@ export function BillPhotoUpload() {
     if (!files.length) return;
     const added = await Promise.all(
       files.map(async (file): Promise<Bill> => {
-        const preview = URL.createObjectURL(file);
+        // A PDF has no image to preview or measure.
+        const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+        const preview = isPdf ? undefined : URL.createObjectURL(file);
         return {
           id: newId(),
           seq: ++seqRef.current,
           preview,
-          dims: await readImageDims(preview),
+          isPdf,
+          dims: preview ? await readImageDims(preview) : undefined,
           status: 'queued',
         };
       })
@@ -164,7 +169,7 @@ export function BillPhotoUpload() {
     onDrop: addFiles,
     onDropRejected: (rejections) => {
       toast.error(
-        `${rejections.length} file${rejections.length > 1 ? 's' : ''} skipped. Only bill photos (JPG, PNG, HEIC, WebP) can be added.`
+        `${rejections.length} file${rejections.length > 1 ? 's' : ''} skipped. Only PDF or photo files (JPG, PNG, HEIC, WebP) can be added.`
       );
     },
     accept: {
@@ -173,6 +178,7 @@ export function BillPhotoUpload() {
       'image/webp': ['.webp'],
       'image/heic': ['.heic'],
       'image/heif': ['.heif'],
+      'application/pdf': ['.pdf'],
     },
     multiple: true,
     noClick: true,
@@ -339,7 +345,7 @@ export function BillPhotoUpload() {
                 <input {...getInputProps()} />
                 <h2 className="text-base font-semibold">Add bills</h2>
                 <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                  Photograph each bill. Items, quantities and rates are read automatically.
+                  Photograph or upload each bill. Items, quantities and rates are read automatically.
                 </p>
                 <div className="mt-5 grid grid-cols-2 gap-2">
                   <Button className="h-11 gap-2 active:scale-[0.98]" onClick={() => cameraRef.current?.click()}>
@@ -348,11 +354,11 @@ export function BillPhotoUpload() {
                   </Button>
                   <Button variant="outline" className="h-11 gap-2 active:scale-[0.98]" onClick={open}>
                     <ImagePlus className="h-4 w-4" />
-                    Upload photos
+                    Upload files
                   </Button>
                 </div>
                 <p className="mt-3 text-xs text-muted-foreground">
-                  Or drop photos here. JPG, PNG, HEIC or WebP.
+                  Or drop files here. PDF, JPG, PNG, HEIC or WebP.
                 </p>
 
                 <AnimatePresence>
@@ -746,7 +752,12 @@ function BillThumb({ bill, reduceMotion }: { bill: Bill; reduceMotion: boolean }
 
   return (
     <div className="relative h-16 w-12 shrink-0 overflow-hidden rounded-lg bg-muted ring-1 ring-border">
-      {showPhoto ? (
+      {bill.isPdf ? (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-1 bg-white text-red-600">
+          <FileText className="h-5 w-5" />
+          <span className="text-[10px] font-semibold">PDF</span>
+        </div>
+      ) : showPhoto ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={bill.preview}

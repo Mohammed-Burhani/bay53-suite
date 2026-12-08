@@ -48,9 +48,11 @@ export const ROUTE_CONFIG: Record<string, { title: string; icon?: string }> = {
   "/erp/settings": { title: "Settings" },
 
   // POS
-  "/pos": { title: "POS" },
-  "/pos/inventory": { title: "POS Inventory" },
-  "/pos/history": { title: "POS History" },
+  "/pos": { title: "Billing Center" },
+  "/pos/inventory": { title: "Products" },
+  "/pos/history": { title: "Receipts" },
+  "/pos/invoices": { title: "Invoice Listing" },
+  "/pos/invoices/settings": { title: "Invoice Settings" },
   "/pos/customers": { title: "Customers" },
 
   // CRM

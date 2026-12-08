@@ -51,6 +51,8 @@ import { printReceipt, downloadReceiptPdf, type ReceiptData } from "@/lib/utils/
 import { CustomerFormDialog } from "@/components/pos/CustomerFormDialog";
 import { CustomerPicker } from "@/components/pos/CustomerPicker";
 import { usePOSCustomerPrototype } from "@/lib/stores/pos-customer-prototype";
+import { DEFAULT_INVOICE_SETTINGS, usePOSInvoiceSettings } from "@/lib/stores/pos-invoice-settings";
+import { calculateGst, type GstChoice } from "@/lib/pos/gst";
 
 interface CartItem extends InvoiceItem {
   maxStock: number;
@@ -74,6 +76,15 @@ export default function POSPage() {
   const [addCustomerOpen, setAddCustomerOpen] = useState(false);
   const prototypeCustomers = usePOSCustomerPrototype((s) => s.customers);
   const addPrototypeReceipt = usePOSCustomerPrototype((s) => s.addReceipt);
+
+  // GST follows Invoice Settings: one supply type, and optionally one rate.
+  const savedGst = usePOSInvoiceSettings((s) => s.byTenant[tenantId]);
+  const gstSettings = { ...DEFAULT_INVOICE_SETTINGS, ...savedGst };
+  const gstChoice: GstChoice = {
+    supply: gstSettings.gstSupply,
+    rate: gstSettings.gstApplyToAll ? gstSettings.gstRate : undefined,
+  };
+  const rateFor = (productRate: number) => gstChoice.rate ?? productRate;
 
   // Supabase or Zustand fallback
   const { data: supabaseProducts } = usePOSProducts();
@@ -222,25 +233,12 @@ export default function POSPage() {
     );
   };
 
-  const totals = useMemo(() => {
-    const subtotal = cart.reduce((sum, item) => sum + item.quantity * item.price, 0);
-    const itemDiscounts = cart.reduce((sum, item) => sum + item.discount, 0);
-    const totalDiscount = itemDiscounts + discount;
-    const taxableAmount = subtotal - totalDiscount;
-    const totalGst = cart.reduce((sum, item) => {
-      const itemTaxable = item.quantity * item.price - item.discount;
-      return sum + (itemTaxable * item.gstRate) / 100;
-    }, 0);
-    const grandTotal = taxableAmount + totalGst;
-    return { subtotal, totalDiscount, totalGst, grandTotal, taxableAmount };
-  }, [cart, discount]);
+  const totals = calculateGst(cart, discount, gstChoice);
 
   const buildReceiptFromCart = (
     invoiceNumber: string,
     customerName: string,
-    customerGstin: string | undefined,
-    cgst: number,
-    sgst: number
+    customerGstin: string | undefined
   ): ReceiptData => ({
     storeName: tenantName || "My Store",
     invoiceNumber,
@@ -255,15 +253,15 @@ export default function POSPage() {
       unit: item.unit,
       price: item.price,
       discount: item.discount,
-      gstRate: item.gstRate,
+      gstRate: rateFor(item.gstRate),
       total: item.total,
     })),
     subtotal: totals.subtotal,
     totalDiscount: totals.totalDiscount,
-    taxableAmount: totals.subtotal - totals.totalDiscount,
-    cgst,
-    sgst,
-    igst: 0,
+    taxableAmount: totals.taxableAmount,
+    cgst: totals.cgst,
+    sgst: totals.sgst,
+    igst: totals.igst,
     totalGst: totals.totalGst,
     grandTotal: totals.grandTotal,
     amountPaid: totals.grandTotal,
@@ -277,10 +275,6 @@ export default function POSPage() {
 
     const party = customers.find((c) => c.id === selectedPartyId);
     const customerName = party ? party.name : "Walk-in Customer";
-
-    // Calculate GST breakdown (assuming intra-state for CGST+SGST)
-    const cgst = totals.totalGst / 2;
-    const sgst = totals.totalGst / 2;
 
     if (USE_SUPABASE) {
       const registerProductIds = new Set(
@@ -309,21 +303,21 @@ export default function POSPage() {
             unit: item.unit,
             unit_price: item.price,
             discount: item.discount,
-            gst_rate: item.gstRate,
+            gst_rate: rateFor(item.gstRate),
             total: item.total,
           })),
           subtotal: totals.subtotal,
           total_discount: totals.totalDiscount,
-          taxable_amount: totals.subtotal - totals.totalDiscount,
-          cgst,
-          sgst,
-          igst: 0,
+          taxable_amount: totals.taxableAmount,
+          cgst: totals.cgst,
+          sgst: totals.sgst,
+          igst: totals.igst,
           total_gst: totals.totalGst,
           grand_total: totals.grandTotal,
           amount_paid: totals.grandTotal,
         });
 
-        const receipt = buildReceiptFromCart(tx.transaction_number, customerName, party?.gstin, cgst, sgst);
+        const receipt = buildReceiptFromCart(tx.transaction_number, customerName, party?.gstin);
         linkToPrototypeCustomer(receipt);
         setLastSale(receipt);
         setCart([]);
@@ -348,15 +342,15 @@ export default function POSPage() {
           unit: item.unit,
           price: item.price,
           discount: item.discount,
-          gstRate: item.gstRate,
+          gstRate: rateFor(item.gstRate),
           total: item.total,
         })),
         subtotal: totals.subtotal,
         totalDiscount: totals.totalDiscount,
-        taxableAmount: totals.subtotal - totals.totalDiscount,
-        cgst,
-        sgst,
-        igst: 0,
+        taxableAmount: totals.taxableAmount,
+        cgst: totals.cgst,
+        sgst: totals.sgst,
+        igst: totals.igst,
         totalGst: totals.totalGst,
         grandTotal: totals.grandTotal,
         amountPaid: totals.grandTotal,
@@ -367,7 +361,7 @@ export default function POSPage() {
       });
 
       toast.success(`Sale of ${formatCurrency(totals.grandTotal)} completed!`);
-      const receipt = buildReceiptFromCart(newInvoice.invoiceNumber, customerName, party?.gstin, cgst, sgst);
+      const receipt = buildReceiptFromCart(newInvoice.invoiceNumber, customerName, party?.gstin);
       linkToPrototypeCustomer(receipt);
       setLastSale(receipt);
       setCart([]);
@@ -412,7 +406,7 @@ export default function POSPage() {
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10">
               <ShoppingCart className="h-4 w-4 text-primary" />
             </div>
-            <h1 className="text-lg font-semibold">Point of Sale</h1>
+            <h1 className="text-lg font-semibold">Billing Center</h1>
           </div>
           <Separator orientation="vertical" className="h-6" />
           <Badge variant="secondary" className="gap-1">
@@ -446,7 +440,7 @@ export default function POSPage() {
             className="gap-2"
           >
             <History className="h-4 w-4" />
-            History
+            Receipts
           </Button>
         </div>
       </div>
@@ -518,7 +512,7 @@ export default function POSPage() {
                       {formatCurrency(product.sellingPrice)}
                     </p>
                     <p className="text-[10px] text-muted-foreground">
-                      GST {product.gstRate}%
+                      GST {rateFor(product.gstRate)}%
                     </p>
                   </div>
                   <div className="absolute inset-0 rounded-lg border-2 border-primary opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none" />
@@ -696,10 +690,22 @@ export default function POSPage() {
                     <span>-{formatCurrency(totals.totalDiscount)}</span>
                   </div>
                 )}
-                <div className="flex justify-between text-muted-foreground">
-                  <span>GST</span>
-                  <span>+{formatCurrency(totals.totalGst)}</span>
-                </div>
+                {(gstChoice.supply === "intra"
+                  ? [
+                      ["CGST", totals.cgst],
+                      ["SGST", totals.sgst],
+                    ]
+                  : [["IGST", totals.igst]]
+                ).map(([label, amount]) => (
+                  <div key={label} className="flex justify-between text-muted-foreground">
+                    <span>
+                      {label}
+                      {gstChoice.rate !== undefined &&
+                        ` ${gstChoice.supply === "intra" ? gstChoice.rate / 2 : gstChoice.rate}%`}
+                    </span>
+                    <span>+{formatCurrency(Number(amount))}</span>
+                  </div>
+                ))}
                 <Separator className="my-2" />
                 <div className="flex justify-between text-lg font-semibold">
                   <span>Total</span>

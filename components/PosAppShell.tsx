@@ -13,6 +13,9 @@ import {
   ChevronDown,
   History,
   Users,
+  FileText,
+  List,
+  Settings,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
@@ -48,13 +51,31 @@ const NAV_MODULES: NavModule[] = [
     color: "text-teal-400",
     activeBg: "bg-teal-500/20",
     subItems: [
-      { href: "/pos", label: "POS Terminal", icon: ShoppingCart },
+      { href: "/pos", label: "Billing Center", icon: ShoppingCart },
       { href: "/pos/customers", label: "Customers", icon: Users },
-      { href: "/pos/inventory", label: "Inventory", icon: Package },
-      { href: "/pos/history", label: "POS History", icon: Receipt },
+      { href: "/pos/inventory", label: "Products", icon: Package },
+      { href: "/pos/history", label: "Receipts", icon: Receipt },
+    ],
+  },
+  {
+    id: "invoices",
+    label: "Invoices",
+    icon: FileText,
+    color: "text-teal-400",
+    activeBg: "bg-teal-500/20",
+    subItems: [
+      { href: "/pos/invoices", label: "Invoice Listing", icon: List },
+      { href: "/pos/invoices/settings", label: "Invoice Settings", icon: Settings },
     ],
   },
 ];
+
+/** The most specific menu entry for a path, so "/pos" doesn't also match "/pos/invoices". */
+function activeHref(pathname: string) {
+  return NAV_MODULES.flatMap((m) => m.subItems.map((i) => i.href))
+    .filter((href) => pathname === href || pathname.startsWith(href + "/"))
+    .sort((a, b) => b.length - a.length)[0];
+}
 
 export default function PosAppShell({ children }: { children: React.ReactNode }) {
   const rawPathname = usePathname();
@@ -76,7 +97,7 @@ export default function PosAppShell({ children }: { children: React.ReactNode })
 
   useEffect(() => {
     const activeModule = NAV_MODULES.find(module =>
-      module.subItems.some(item => rawPathname.startsWith(item.href))
+      module.subItems.some(item => item.href === activeHref(rawPathname))
     );
     if (activeModule && !openModules.includes(activeModule.id)) {
       setOpenModules(prev => [...prev, activeModule.id]);
@@ -121,7 +142,7 @@ export default function PosAppShell({ children }: { children: React.ReactNode })
 
       <nav className="relative flex-1 space-y-1 overflow-y-auto px-2 py-4">
         {NAV_MODULES.map((module) => {
-          const isModuleActive = module.subItems.some(item => !item.isGroupLabel && (pathname.startsWith(item.href)));
+          const isModuleActive = module.subItems.some(item => item.href === activeHref(pathname));
           const isOpen = openModules.includes(module.id);
 
           if (collapsed) {
@@ -190,7 +211,7 @@ export default function PosAppShell({ children }: { children: React.ReactNode })
               </CollapsibleTrigger>
               <CollapsibleContent className="mt-1 space-y-1">
                 {module.subItems.map(subItem => {
-                  const isSubItemActive = pathname === subItem.href || pathname.startsWith(subItem.href + '/');
+                  const isSubItemActive = subItem.href === activeHref(pathname);
                   return (
                     <Link
                       key={subItem.href}
