@@ -50,6 +50,18 @@ export function pastInvoiceRates(
 
 const billKey = (billNo?: string | null) => billNo?.trim().toLowerCase() ?? "";
 
+export function findInvoiceReceipt(rows: LedgerRegisterItem[], billNo: string) {
+  const target = billKey(billNo);
+  if (!target) return undefined;
+  return rows.find((row) => {
+    const receipt = Number(row.invVchType) === 18 || /^(?:(?:cash|bank)\s+)?receipt(?:\s+voucher)?$/i.test(row.type?.trim() ?? "");
+    if (!receipt) return false;
+    return (row.madeFromInvoice && billKey(row.billNo) === target) || row.billDetails?.some((entry) =>
+      billKey(entry.name) === target && /^(?:1|2|against(?:\s+ref(?:erence)?\.?)?)$/i.test(String(entry.subType).trim()),
+    );
+  });
+}
+
 function isGeneratedPayment(row: LedgerRegisterItem) {
   // The register identifies an invoice-generated receipt as voucher type 18.
   return row.madeFromInvoice && (Number(row.invVchType) === 18 ||
