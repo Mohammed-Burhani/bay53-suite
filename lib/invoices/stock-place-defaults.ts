@@ -1,6 +1,11 @@
 import { auth } from "@/lib/auth";
+import type { StockPlace } from "@/lib/types/reports.types";
 
 export type StockPlaceUse = "sales" | "purchase" | "stock";
+
+export function billUploadStockPlaces(places: StockPlace[], stockMovement: boolean) {
+  return places.filter((place) => stockMovement ? place.isStockPlace : place.canMakeBill);
+}
 
 function storageKey() {
   const session = auth.getSession();

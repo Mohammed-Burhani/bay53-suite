@@ -7,6 +7,7 @@ import { currentActor } from "@/lib/activity-log/recorder";
 import type {
   InvoiceSearchPayload,
   InvoiceSearchResponse,
+  InvoiceSaveResult,
   InvoiceGetByIdPayload,
   InvoiceDetail,
   InvoiceSetupInfoPayload,
@@ -38,12 +39,12 @@ export const invoiceService = {
 
   // ==================== Create Invoice ====================
   // POST /Invoice/Create - creates a new invoice
-  createInvoice: async (payload: InvoiceCreatePayload, opts?: ApiRequestOptions): Promise<{ id: number; bill_No: string }> => {
-    return apiClient.post<{ id: number; bill_No: string }>("/Invoice/Create", payload, opts);
+  createInvoice: async (payload: InvoiceCreatePayload, opts?: ApiRequestOptions): Promise<InvoiceSaveResult> => {
+    return apiClient.post<InvoiceSaveResult>("/Invoice/Create", payload, opts);
   },
 
-  updateInvoice: async (payload: InvoiceCreatePayload, opts?: ApiRequestOptions): Promise<{ id: number; bill_No: string }> => {
-    return apiClient.post<{ id: number; bill_No: string }>("/Invoice/Update", payload, opts);
+  updateInvoice: async (payload: InvoiceCreatePayload, opts?: ApiRequestOptions): Promise<InvoiceSaveResult> => {
+    return apiClient.post<InvoiceSaveResult>("/Invoice/Update", payload, opts);
   },
 
   // ==================== Delete Invoice ====================

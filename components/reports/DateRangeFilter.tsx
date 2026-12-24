@@ -10,7 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { format, startOfMonth, endOfMonth } from "date-fns";
+import { format, startOfMonth, endOfMonth, parseISO, endOfDay } from "date-fns";
 
 export type DateFilterType = "today" | "current_month" | "range" | "monthly" | "quarterly" | "half_yearly" | "yearly" | "none";
 
@@ -193,8 +193,8 @@ export function DateRangeFilter({
 
       case "range":
         if (fromDate && toDate) {
-          from = new Date(fromDate);
-          to = new Date(toDate);
+          from = parseISO(fromDate);
+          to = endOfDay(parseISO(toDate));
         } else {
           // If range is selected but dates are not provided, return null
           return {
