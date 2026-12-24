@@ -5,6 +5,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { endOfMonth, format, startOfMonth } from "date-fns";
+import { toast } from "sonner";
 import { invoiceService } from "@/lib/api/invoice.service";
 import { itemService } from "@/lib/api/item.service";
 import { reportsService } from "@/lib/api/reports.service";
@@ -14,7 +15,10 @@ import type { Tnc, ExtraCharge } from "@/lib/types/master.types";
 import type { StockPlace } from "@/lib/types/reports.types";
 import { recordActivity } from "@/lib/activity-log/recorder";
 import { invoiceDiff, invoiceSnapshot } from "@/lib/activity-log/invoice-changes";
+import { ensureCashReceipt, isCashSalesInvoice } from "@/lib/invoices/cash-receipt";
+import { searchInvoiceListWithDeadline } from "@/lib/invoices/list-search";
 import { stockAtPlace, stockQuantities } from "@/lib/invoices/stock-quantities";
+import { getApiErrorMessage } from "@/lib/utils/api-error";
 import {
   invoiceReferences,
   linkedInvoiceTransactions,
@@ -139,10 +143,13 @@ export function useInvoiceItemStock(
 // Search invoices with mutation (for on-demand filtering)
 export function useInvoiceSearch() {
   return useMutation({
+    networkMode: "always",
     mutationFn: (filters: Omit<InvoiceSearchPayload, "sessionId">) => {
       const sessionId = auth.getSessionId();
       if (!sessionId) throw new Error("No session");
-      return invoiceService.searchInvoices({ ...filters, sessionId });
+      return searchInvoiceListWithDeadline((signal) =>
+        invoiceService.searchInvoices({ ...filters, sessionId }, { signal }),
+      );
     },
   });
 }
@@ -207,7 +214,7 @@ export function useInvoiceCreate() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (payload: Omit<InvoiceCreatePayload, "sessionId">) => {
+    mutationFn: async (payload: Omit<InvoiceCreatePayload, "sessionId">) => {
       if (!sessionId) throw new Error("No session");
       const editing = payload.id > 0;
       const full = { ...payload, sessionId };
@@ -217,7 +224,7 @@ export function useInvoiceCreate() {
         : undefined;
       const verb = editing ? "Updated" : "Created";
 
-      return recordActivity(
+      const saved = await recordActivity(
         {
           module: "invoice",
           action: editing ? "invoice.updated" : "invoice.created",
@@ -235,12 +242,24 @@ export function useInvoiceCreate() {
         (result) => {
           const billNo = result?.bill_No || payload.bill_No || null;
           return {
-            entity_id: String(result?.id || payload.id || "") || null,
+            entity_id: String(result?.invCode || result?.id || payload.id || "") || null,
             entity_label: billNo,
             summary: `${verb} ${billNo ?? "invoice"}${payload.shipToName ? ` for ${payload.shipToName}` : ""}, total ${payload.grandTotal}`,
           };
         }
       );
+      if (!editing && isCashSalesInvoice(payload.inv_Type, payload.recBy, payload.grandTotal)) {
+        try {
+          const receipt = await ensureCashReceipt(sessionId, saved?.invCode || saved?.id || 0);
+          if (receipt.created) toast.success(receipt.billNo ? `Cash receipt ${receipt.billNo} created` : "Cash receipt created");
+        } catch (error) {
+          toast.warning("Invoice saved. Cash receipt needs attention.", {
+            description: `${getApiErrorMessage(error, "The receipt could not be verified.")} Open the saved invoice to check or retry.`,
+            duration: 12_000,
+          });
+        }
+      }
+      return saved;
     },
     onSuccess: (_, payload) => {
       queryClient.invalidateQueries({ queryKey: ["invoices"] });
@@ -248,6 +267,21 @@ export function useInvoiceCreate() {
       if (payload.id > 0) {
         queryClient.invalidateQueries({ queryKey: ["invoice-detail", sessionId, payload.id, payload.inv_Type] });
       }
+    },
+  });
+}
+
+export function useCashReceipt() {
+  const sessionId = auth.getSessionId();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (invoiceId: number) => ensureCashReceipt(sessionId ?? "", invoiceId),
+    onSuccess: ({ created, billNo }) => {
+      void queryClient.invalidateQueries({ queryKey: ["invoice-lookups", sessionId] });
+      toast.success(created ? "Cash receipt created" : "Receipt already linked", { description: billNo });
+    },
+    onError: (error) => {
+      toast.error("Could not confirm the cash receipt", { description: getApiErrorMessage(error) });
     },
   });
 }

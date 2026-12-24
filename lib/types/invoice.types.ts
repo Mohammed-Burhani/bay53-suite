@@ -86,6 +86,13 @@ export interface InvoiceSearchResponse {
   totalCount: number;
 }
 
+export interface InvoiceSaveResult {
+  invCode?: number;
+  id?: number;
+  invoiceNo?: number;
+  bill_No?: string;
+}
+
 // ==================== Invoice GetById (detail) ====================
 // Payload for POST /Invoice/GetById
 export interface InvoiceGetByIdPayload {
@@ -372,7 +379,7 @@ export interface InvoiceCreateItemDetail {
   emptyBoxWeigth: number;
   totalWeigth: number;
   emptyBoxes: number;
-  rackId: number;
+  rackId: number | null;
   invoiceItemSubDetail: InvoiceCreateItemSubDetail[];
   currentStck: number;
   conversion: number;
