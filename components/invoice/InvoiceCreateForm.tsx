@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useMemo, useCallback, useEffect, useRef, type KeyboardEvent } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -40,21 +40,25 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { format } from "date-fns";
-import { useInvoiceCreate, useInvoiceById, useInvoiceItemStock, useInvoiceMovementSetup, useTncSearch, useExtraCharges } from "@/lib/hooks/useInvoices";
+import { useCashReceipt, useInvoiceCreate, useInvoiceById, useInvoiceItemStock, useInvoiceMovementSetup, useTncSearch, useExtraCharges } from "@/lib/hooks/useInvoices";
 import { useStockPlaces, useItemSearch, useLedgersByGroup } from "@/lib/hooks/useReports";
 import { useItemById } from "@/lib/hooks/useItemMaster";
 import { conversionUnitLabel, itemUnitConversions } from "@/lib/items/item-form";
 import { LedgerSearchInput } from "@/components/reports/LedgerSearchInput";
 import { QuickAddLedgerDialog } from "@/components/invoice/QuickAddLedgerDialog";
+import { BillUpload } from "@/components/invoice/BillUpload";
 import { QuickAddItemDialog } from "@/components/invoice/QuickAddItemDialog";
 import { InvoiceBankLedger, InvoiceReferenceButton, InvoiceTransactionButton, RateHistoryButton } from "@/components/invoice/InvoiceLookups";
 import { isBankPayment } from "@/lib/invoices/lookups";
+import { isCashSalesInvoice } from "@/lib/invoices/cash-receipt";
 import { isPurchaseSide } from "@/lib/invoices/quick-add";
 import { readStockPlaceDefaults } from "@/lib/invoices/stock-place-defaults";
 import type { Item, Ledger } from "@/lib/types/reports.types";
-import type { InvoiceDetail, InvoiceItemDetail, InvoiceCreateExtraCharge, InvoiceCreatePayload } from "@/lib/types/invoice.types";
+import type { InvoiceDetail, InvoiceItemDetail, InvoiceCreatePayload } from "@/lib/types/invoice.types";
 import type { Tnc } from "@/lib/types/master.types";
 import { computeCharges, defaultInput, round2, sortCharges, type ChargeInput } from "@/lib/invoices/extra-charges";
+import { applyAmounts, decimal, emptyLineItem, invoiceExtraCharges, invoiceItemDetails, type LineItem } from "@/lib/invoices/invoice-payload";
+import { paymentModes as REC_BY_OPTIONS } from "@/lib/invoices/bill-posting";
 import { getActiveRules } from "@/lib/invoice-validation";
 import { auth } from "@/lib/auth";
 import {
@@ -77,73 +81,6 @@ import { Check } from "lucide-react";
 //  TYPES matching the curl POST /Invoice/Create payload
 // ═══════════════════════════════════════════════════════════════════
 
-interface LineItem {
-  tempId: string;
-  // Core
-  item_ID: number;
-  invDetID: number;
-  invCode: number;
-  itemName: string;
-  stockItemName?: string;
-  hsnNo?: string | null;
-  lastPurchaseRate?: number;
-  sno: number;
-  // Quantities & rates
-  std_Qty: number;
-  conv_Qty: number;
-  conv_Unit: number;
-  std_Rate: number;
-  conv_Rate: number;
-  cost_Rate: number;
-  // Discounts
-  discount1: number;
-  discount2: number;
-  discount3: number;
-  rateDiscount: number;
-  amount: number; // taxable after discounts
-  // GST
-  vatPer: number;
-  cgstPercent: number;
-  cgstAmount: number;
-  sgstPercent: number;
-  sgstAmount: number;
-  igstPercent: number;
-  igstAmount: number;
-  // Descriptions
-  mfrItemName: string;
-  itemDescription: string;
-  // Weights & logistics
-  vehicleWeigth: number;
-  emptyBoxWeigth: number;
-  totalWeigth: number;
-  emptyBoxes: number;
-  rackId: number;
-  // Stock
-  stockPlaceId: number | null;
-  stockDirection?: 1 | -1;
-  inventoryMoved: number;
-  currentStck: number;
-  unitName?: string;
-  conversion: number;
-  // Sub-details
-  invoiceItemSubDetail: ItemSubDetail[];
-}
-
-interface ItemSubDetail {
-  id: number;
-  sessionId: string;
-  subDetId: number;
-  invDetId: number;
-  new0_Against1: boolean;
-  qty: number;
-  effect: number;
-  invCode: number;
-  refName: string;
-  invType: number;
-  subDetIdRef: number;
-  conversion: number;
-}
-
 interface TncRow {
   tempId: string;
   tncID: number;
@@ -160,8 +97,6 @@ interface FooterNoteRow {
 // ═══════════════════════════════════════════════════════════════════
 
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
-const decimal = (value: number) => Number(value.toPrecision(12));
-
 function openFieldAction(event: KeyboardEvent<HTMLInputElement>, actionId: string) {
   if (!event.ctrlKey || event.key !== "Enter" || event.repeat) return;
   const button = document.getElementById(actionId);
@@ -173,7 +108,7 @@ function openFieldAction(event: KeyboardEvent<HTMLInputElement>, actionId: strin
 }
 
 // Edit-prefill helpers: coerce unknown API values into form-shaped strings.
-const REC_BY_OPTIONS = ["Credit", "Cash", "Bank", "Adjust"];
+
 
 function editStr(v: unknown): string {
   if (v === null || v === undefined) return "";
@@ -188,57 +123,6 @@ function editDate(v: unknown): string {
   } catch {
     return "";
   }
-}
-
-function emptyLineItem(tempId: string): LineItem {
-  return {
-    tempId, item_ID: 0, invDetID: 0, invCode: 0, itemName: "", sno: 0,
-    std_Qty: 1, conv_Qty: 1, conv_Unit: 0, std_Rate: 0, conv_Rate: 0, cost_Rate: 0,
-    discount1: 0, discount2: 0, discount3: 0, rateDiscount: 0, amount: 0,
-    vatPer: 0, cgstPercent: 0, cgstAmount: 0, sgstPercent: 0, sgstAmount: 0,
-    igstPercent: 0, igstAmount: 0,
-    mfrItemName: "", itemDescription: "",
-    vehicleWeigth: 0, emptyBoxWeigth: 0, totalWeigth: 0, emptyBoxes: 0, rackId: 0,
-    stockPlaceId: null, inventoryMoved: 0, currentStck: 0, conversion: 1,
-    invoiceItemSubDetail: [],
-  };
-}
-
-function calcNetAmount(qty: number, rate: number, d1: number, d2: number, d3: number): number {
-  const gross = qty * rate;
-  const afterD1 = gross - (gross * d1) / 100;
-  const afterD2 = afterD1 - (afterD1 * d2) / 100;
-  const afterD3 = afterD2 - (afterD2 * d3) / 100;
-  return round2(afterD3);
-}
-
-// Recompute a line item's taxable amount + GST split
-// (intra-state: CGST+SGST half each, inter-state: all IGST)
-function applyAmounts(li: LineItem, interState: boolean): LineItem {
-  const net = calcNetAmount(li.std_Qty, li.std_Rate, li.discount1, li.discount2, li.discount3);
-  li.amount = net;
-  if (interState) {
-    li.cgstPercent = 0;
-    li.sgstPercent = 0;
-    li.igstPercent = li.vatPer;
-    li.cgstAmount = 0;
-    li.sgstAmount = 0;
-    li.igstAmount = round2((net * li.vatPer) / 100);
-  } else {
-    li.cgstPercent = li.vatPer / 2;
-    li.sgstPercent = li.vatPer / 2;
-    li.igstPercent = 0;
-    li.cgstAmount = round2((net * li.cgstPercent) / 100);
-    li.sgstAmount = li.cgstAmount;
-    li.igstAmount = 0;
-  }
-  // When there's no conversion unit, the backend stores & validates the conversion
-  // qty/rate/factor as equal to the standard ones (confirmed from /Invoice/GetById).
-  if (li.conv_Unit === 0) li.conversion = 1;
-  const factor = li.conversion > 0 ? li.conversion : 1;
-  li.conv_Qty = decimal(li.std_Qty / factor);
-  li.conv_Rate = decimal(li.std_Rate * factor);
-  return li;
 }
 
 function copyReferenceLine(item: InvoiceItemDetail, interState: boolean): LineItem {
@@ -259,30 +143,6 @@ function copyReferenceLine(item: InvoiceItemDetail, interState: boolean): LineIt
     discount2: item.discount2 || 0,
     discount3: item.discount3 || 0,
   }, interState);
-}
-
-// One stock-movement entry per line, as stored by the backend for valid invoices:
-// { qty: <line qty>, effect: -1 (out), new0_Against1: false (fresh movement), conversion: 1 }.
-function buildStockSubDetail(li: LineItem, invType: number, movementEffect: number | undefined): ItemSubDetail[] {
-  const existing = (li.invoiceItemSubDetail ?? []).filter((sd) => sd.qty > 0);
-  const effect = movementEffect ?? (invType === 3 || invType === 9 ? 1 : -1);
-  if (existing.length === 1 && !existing[0].new0_Against1 && !existing[0].refName && !existing[0].subDetIdRef) {
-    return [{ ...existing[0], qty: li.std_Qty, conversion: li.conversion || 1, effect: movementEffect ?? existing[0].effect }];
-  }
-  if (existing.length > 0) {
-    return existing; // edit mode — send back the restored entries
-  }
-  return [{
-    id: 0, sessionId: "",
-    subDetId: 0, invDetId: 0,
-    new0_Against1: false,
-    qty: li.std_Qty,
-    effect,
-    invCode: 0, refName: "",
-    invType,
-    subDetIdRef: 0,
-    conversion: li.conversion || 1,
-  }];
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -325,7 +185,9 @@ function ItemSearchCell({
   const { data: results = [], isFetching } = useItemSearch(search);
   const hasSearch = search.trim().length > 0;
 
-  const shownName = value ? (label || selectedItem?.name) : undefined;
+  // Earlier invoices can have a valid item ID with neither saved label field populated.
+  const { data: savedItem } = useItemById(value && !label && !selectedItem ? value : null);
+  const shownName = value ? label || selectedItem?.name || editStr(savedItem?.name) || "Item #" + value : undefined;
 
   return (
     <div className="flex items-center gap-1">
@@ -473,7 +335,9 @@ interface InvoiceCreateFormProps {
 
 export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: InvoiceCreateFormProps) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const createMutation = useInvoiceCreate();
+  const cashReceipt = useCashReceipt();
   const supplierSide = isPurchaseSide(invType);
   const stockMovement = [13, 14, 15].includes(invType);
   const movementSetup = useInvoiceMovementSetup(invType, stockMovement);
@@ -514,7 +378,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   // ── Section 2: Party ─────────────────────────────────────────
   const [selectedLedgerIds, setSelectedLedgerIds] = useState<number[]>([]);
   const [selectedLedgers, setSelectedLedgers] = useState<
-    Array<{ ledger_id: number; name: string; group: string | null }>
+    Array<{ ledger_id: number; name: string; group: string | null; address?: string | null }>
   >([]);
   const [partyName, setPartyName] = useState("");
   const [partyAddress, setPartyAddress] = useState("");
@@ -529,7 +393,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
       const l = selectedLedgers[0];
       setPartyName(l.name);
       const full = allLedgers.find((x) => x.ledger_id === l.ledger_id);
-      setPartyAddress(full?.address || "");
+      setPartyAddress(l.address ?? full?.address ?? "");
     } else { setPartyName(""); setPartyAddress(""); }
   }, [selectedLedgers, allLedgers]);
 
@@ -752,7 +616,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
   const handleLedgerCreated = useCallback((ledger: Ledger) => {
     setSelectedLedgerIds([ledger.ledger_id]);
-    setSelectedLedgers([{ ledger_id: ledger.ledger_id, name: ledger.name, group: ledger.group ?? null }]);
+    setSelectedLedgers([{ ledger_id: ledger.ledger_id, name: ledger.name, group: ledger.group ?? null, address: ledger.address }]);
   }, []);
 
   const handleQuickItemCreated = useCallback((item: Item) => {
@@ -817,7 +681,6 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
   const [isMaxVAT] = useState(true);
   const [isRoundOff, setIsRoundOff] = useState(true);
   const [precision, setPrecision] = useState(0);
-
   // Independent toggles: any combination of setup panels can be open at once.
   // Options, References and Receipt (which holds required fields) start open.
   const [openSections, setOpenSections] = useState<SetupSection[]>(["options", "references", "receipt"]);
@@ -880,6 +743,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
     refNo, refDate, orderNo, orderDate, subject, lineItems, chargeInputs, recBy, dueDays, isRoundOff,
     salesLedger, purchaseLedger, salesman, tncList, footerNotes,
   });
+  const [initialDraft] = useState(draft);
   const draftBaseline = useRef<{ key: string; value: string } | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const leaveButton = useRef<HTMLButtonElement>(null);
@@ -927,43 +791,8 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
     const sessionId = auth.getSessionId();
     if (!sessionId) { toast.error("Session expired"); return; }
 
-    // Build item details — only include non-zero sub-details
-    const itemDetails = lineItems.map((li, idx) => ({
-      id: 0, sessionId: "", invDetID: li.invDetID, invCode: li.invCode, sno: idx + 1,
-      item_ID: li.item_ID, sp_Code: li.stockPlaceId ?? spCode ?? 0,
-      mfrItemName: li.mfrItemName, invType,
-      std_Qty: li.std_Qty, conv_Qty: li.conv_Qty, conv_Unit: li.conv_Unit,
-      std_Rate: li.std_Rate, conv_Rate: li.conv_Rate,
-      vatPer: li.vatPer,
-      discount1: li.discount1, discount2: li.discount2, discount3: li.discount3,
-      amount: li.amount, cost_Rate: li.cost_Rate,
-      itemDescription: li.itemDescription,
-      inventoryMoved: li.inventoryMoved, rateDiscount: li.rateDiscount,
-      cgstPercent: li.cgstPercent, cgstAmount: li.cgstAmount,
-      sgstPercent: li.sgstPercent, sgstAmount: li.sgstAmount,
-      igstPercent: li.igstPercent, igstAmount: li.igstAmount,
-      vehicleWeigth: li.vehicleWeigth, emptyBoxWeigth: li.emptyBoxWeigth,
-      totalWeigth: li.totalWeigth, emptyBoxes: li.emptyBoxes, rackId: li.rackId,
-      invoiceItemSubDetail: buildStockSubDetail(li, invType, fixedStockEffect ?? (choosesDirection ? li.stockDirection : undefined))
-        .map((sd) => ({ ...sd, sessionId: "" })),
-      currentStck: li.currentStck, conversion: li.conversion || 1,
-    }));
-
-    // Every switched-on charge, tax rows (CGST/SGST/IGST) included.
-    const ec: InvoiceCreateExtraCharge[] = totals.rows
-      .filter((r) => r.enabled && r.amount > 0)
-      .map((r) => ({
-        id: 0, sessionId: "", extra_Charge_ID: r.id,
-        taxType: Number(r.master.taxType ?? r.master.tax_Type ?? 0),
-        perVal: r.percentBased ? r.percent : 0,
-        charges: r.amount,
-        cstPer: 0,
-        vatPer: r.gstKind ? 0 : r.master.taxPercent ?? 0,
-        amount: r.amount,
-        effectOnTotal: r.sign,
-        vatAssessValue: 0,
-        taxEffect: r.master.vatEffect ?? true,
-      }));
+    const itemDetails = invoiceItemDetails(lineItems, invType, spCode, fixedStockEffect, choosesDirection);
+    const ec = invoiceExtraCharges(totals.rows);
 
     const tnc = [...new Set(tncList.map((r) => r.tncID).filter((id) => id > 0))]
       .map((tncID) => ({ id: 0, sessionId: "", tncID }));
@@ -1084,8 +913,16 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
           </h1>
           {editInvCode && billNo && <p className="text-sm text-muted-foreground">{billNo}</p>}
         </div>
+        {!editInvCode && <BillUpload type={invType} title={title} stockPlace={spCode} defaultOpen={searchParams.get("upload") === "1"}
+          hasDraft={draft !== initialDraft} disabled={createMutation.isPending}
+          onSaved={(savedDate, savedBill, invoiceId) => {
+            draftBaseline.current = { key: draftKey, value: draft };
+            toast.success(title + " saved · " + savedBill);
+            const filters = new URLSearchParams({ importedDate: savedDate, importedBill: savedBill });
+            if (invoiceId) filters.set("importedId", String(invoiceId));
+            router.push(`${backUrl}?${filters}`);
+          }} />}
       </div>
-
       <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_340px] xl:items-start">
         {/* ═══ LEFT COLUMN ════════════════════════════════════════ */}
         <div className="min-w-0 space-y-4">
@@ -1163,13 +1000,14 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                     <Input id="invoice-bill-no" placeholder="Auto" value={billNo} onChange={(e) => setBillNo(e.target.value)} className="h-9" />
                   </div>
                   <div className="space-y-1.5">
-                    <Label>Invoice No. (0=auto)</Label>
-                    <Input type="number" min={0} value={invoiceNo} onChange={(e) => setInvoiceNo(parseInt(e.target.value) || 0)} className="h-9" />
+                    <Label htmlFor="invoice-number">Invoice No. (0=auto)</Label>
+                    <Input id="invoice-number" type="number" min={0} value={invoiceNo}
+                      onChange={(event) => setInvoiceNo(parseInt(event.target.value, 10) || 0)} className="h-9" />
                   </div>
                   <div className="space-y-1.5">
-                    <Label>GST Type</Label>
+                    <Label htmlFor="invoice-gst-type">GST Type</Label>
                     <Select value={gstType.toString()} onValueChange={(v) => setGstType(Number(v))}>
-                      <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                      <SelectTrigger id="invoice-gst-type" className="h-9"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="0">Regular</SelectItem>
                         <SelectItem value="1">Composition</SelectItem>
@@ -1179,12 +1017,12 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                     </Select>
                   </div>
                   <div className="space-y-1.5">
-                    <Label>Project Site ID</Label>
-                    <Input type="number" min={0} value={projectSiteId} onChange={(e) => setProjectSiteId(parseInt(e.target.value) || 0)} className="h-9" />
+                    <Label htmlFor="invoice-project-site">Project Site ID</Label>
+                    <Input id="invoice-project-site" type="number" min={0} value={projectSiteId} onChange={(e) => setProjectSiteId(parseInt(e.target.value) || 0)} className="h-9" />
                   </div>
-                  <div className="flex items-end space-x-2 pb-1.5">
-                    <Checkbox id="useInCompany" checked={useInCompany} onCheckedChange={(v) => setUseInCompany(v === true)} />
-                    <Label htmlFor="useInCompany" className="cursor-pointer">Use In Company</Label>
+                  <div className="flex items-center space-x-2">
+                    <Checkbox id="useInCompany" className="size-6 sm:size-4" checked={useInCompany} onCheckedChange={(v) => setUseInCompany(v === true)} />
+                    <Label htmlFor="useInCompany" className="min-h-10 cursor-pointer">Use In Company</Label>
                   </div>
                 </div>
               </div>
@@ -1281,6 +1119,17 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
                   </div>
                 </div>
                 {savedInvoice && <InvoiceTransactionButton invoice={savedInvoice} />}
+                {savedInvoice && editDetail && isCashSalesInvoice(invType, editDetail.recBy, editDetail.grandTotal) && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button type="button" size="sm" variant="outline"
+                      onClick={() => cashReceipt.mutate(savedInvoice.id)} disabled={cashReceipt.isPending || createMutation.isPending}>
+                      {cashReceipt.isPending ? <><Loader2 className="animate-spin" /> Checking receipt…</> : "Check or create cash receipt"}
+                    </Button>
+                    {cashReceipt.isSuccess && cashReceipt.variables === savedInvoice.id && <span role="status" className="text-sm text-muted-foreground">
+                      Receipt {cashReceipt.data.billNo || "confirmed"}
+                    </span>}
+                  </div>
+                )}
                 {bankInvoice && (
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <InvoiceBankLedger invoice={bankInvoice} />
@@ -1715,7 +1564,7 @@ export function InvoiceCreateForm({ invType, title, backUrl, editInvCode }: Invo
 
               <div className="space-y-1 border-t pt-3">
                 <Button className="h-11 w-full"
-                  onClick={handleSubmit} disabled={createMutation.isPending || loadingCharges}>
+                  onClick={handleSubmit} disabled={createMutation.isPending || loadingCharges || cashReceipt.isPending}>
                   {createMutation.isPending ? (
                     <><Loader2 className="h-4 w-4 animate-spin" /> {editInvCode ? "Updating..." : "Creating..."}</>
                   ) : (

@@ -20,6 +20,18 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## ERP bill upload
+
+Set `GEMINI_API_KEY` in the server environment. The reader uses `gemini-3.1-flash-lite` and tries `gemini-3.5-flash-lite` if the first model is temporarily unavailable. Set `GEMINI_BILL_MODEL` to pin a model. The reader uses the app's existing `NEXT_PUBLIC_GEMINI_API_KEY` when no server key is set. Use a separate server key for deployment. Variables prefixed with `NEXT_PUBLIC_` can be exposed to browsers.
+
+1. Sign in to the correct company, open the relevant invoice list and choose **Bill Upload**. On **All Invoices**, select the type first. The upload opens over the list and uses the selected invoice type.
+2. Choose **Scan with camera**, allow camera access and take one photo. Check the preview, then choose **Retake** or **Upload & read with Gemini**. Live preview requires HTTPS or localhost. Where unavailable, the device may offer its camera or photo picker. You can also select one PDF, JPEG, PNG or WebP up to 10 MB and click **Read with Gemini**. The app verifies your ERP session before sending the document to Gemini. Use documents approved for external processing. The reader accepts up to 200 lines.
+3. Compare the extracted fields with the original, answer the prompts and click **Check matches**. Check the billing address and GSTIN, then the SKU, HSN, unit, tax and price. Correct missing details before creating a similar record.
+4. Review the suggested ERP records, stock place, payment and totals. Add any extra charges required to match the printed total.
+5. Select **Confirm & create** to save any missing ledgers or items and create the invoice directly in the ERP. The app checks for a duplicate printed bill number and assigns the next ERP invoice number for the selected type and stock place. If the save fails after creating a ledger or item, check matches again to reuse it.
+
+Opening Stock and Absolute Stock are list-only pages. Upload is available for stock in, stock out and stock adjustments. Select the movement direction in the form when required.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect, useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,11 +47,14 @@ import { useRouter } from "next/navigation";
 import { TablePagination, usePagination } from "@/components/ui/table-pagination";
 import { ModuleAIAssistant } from "@/components/ModuleAIAssistant";
 import { InvoicePreviewDialog } from "@/components/invoices/InvoicePreviewDialog";
+import { BillUpload } from "@/components/invoice/BillUpload";
 import { useInvoiceSearch, useInvoiceDelete } from "@/lib/hooks/useInvoices";
 import type { InvoiceSearchItem } from "@/lib/types/invoice.types";
 import { useInvoiceTypes, useStockPlaces } from "@/lib/hooks/useReports";
 import { toast } from "sonner";
 import { invoiceService } from "@/lib/api/invoice.service";
+import { getApiErrorMessage } from "@/lib/utils/api-error";
+import { uploadedInvoiceRowKey } from "@/lib/invoices/list-search";
 import { ledgerService } from "@/lib/api/ledger.service";
 import { auth } from "@/lib/auth";
 import { WhatsAppIcon } from "@/components/icons/WhatsAppIcon";
@@ -92,21 +96,21 @@ interface InvoiceListTableProps {
 // Invoice type → create-form page used for both creating and editing
 // (the form doubles as an editor via ?edit=invCode). Keep in sync with the
 // `create/page.tsx` under each invoice section.
-const EDIT_CREATE_PAGE: Record<number, string> = {
-  1: "/erp/sales/create", // Sales Invoice
-  2: "/erp/sales/cash/create", // Cash Invoice
-  3: "/erp/sales/returns/create", // Sales Return
-  4: "/erp/sales/quotation/create", // Sales Quotation
-  5: "/erp/sales/order/create", // Sales Order
-  6: "/erp/sales/performa/create", // Performa Invoice
-  7: "/erp/sales/challan/create", // Sales Challan
-  8: "/erp/purchases/po/create", // Purchase Order
-  9: "/erp/purchases/create", // Purchase Invoice
-  10: "/erp/purchases/returns/create", // Purchase Return
-  13: "/erp/stock/in",
-  14: "/erp/stock/out",
-  15: "/erp/stock/adjustment",
-  23: "/erp/sales/enquiry/create", // Sales Enquiry
+const INVOICE_PAGES: Record<number, { path: string; title: string }> = {
+  1: { path: "/erp/sales/create", title: "Sales Invoice" },
+  2: { path: "/erp/sales/cash/create", title: "Cash Invoice" },
+  3: { path: "/erp/sales/returns/create", title: "Sales Return" },
+  4: { path: "/erp/sales/quotation/create", title: "Sales Quotation" },
+  5: { path: "/erp/sales/order/create", title: "Sales Order" },
+  6: { path: "/erp/sales/performa/create", title: "Performa Invoice" },
+  7: { path: "/erp/sales/challan/create", title: "Sales Challan" },
+  8: { path: "/erp/purchases/po/create", title: "Purchase Order" },
+  9: { path: "/erp/purchases/create", title: "Purchase Invoice" },
+  10: { path: "/erp/purchases/returns/create", title: "Purchase Return" },
+  13: { path: "/erp/stock/in", title: "Stock In" },
+  14: { path: "/erp/stock/out", title: "Stock Out" },
+  15: { path: "/erp/stock/adjustment", title: "Stock Adjustment" },
+  23: { path: "/erp/sales/enquiry/create", title: "Sales Enquiry" },
 };
 
 export function InvoiceListTable({
@@ -119,6 +123,9 @@ export function InvoiceListTable({
   createUrl,
 }: InvoiceListTableProps) {
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const [savedInvoice, setSavedInvoice] = useState<InvoiceSearchItem>();
+  const [isRestoringSavedInvoice, setIsRestoringSavedInvoice] = useState(false);
   
   // Invoice preview (bill) dialog
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -134,7 +141,7 @@ export function InvoiceListTable({
   // Filters
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedInvType, setSelectedInvType] = useState<number>(invType);
-  const [selectedStockPlaceIds, setSelectedStockPlaceIds] = useState<number[]>([0]);
+  const [selectedStockPlaceIds, setSelectedStockPlaceIds] = useState<number[]>([]);
   const [invoiceNo, setInvoiceNo] = useState("");
   const [billNo, setBillNo] = useState("");
   const [itemName, setItemName] = useState("");
@@ -158,6 +165,8 @@ export function InvoiceListTable({
   // Check if invoice number is entered (disables date filter)
   const isInvoiceNoEntered = invoiceNo.trim().length > 0;
 
+  const uploadPage = INVOICE_PAGES[selectedInvType];
+
   // Pagination
   const { currentPage, pageSize, setCurrentPage, setPageSize } = usePagination(50);
 
@@ -166,7 +175,15 @@ export function InvoiceListTable({
   const { data: stockPlaces = [], isLoading: isLoadingStockPlaces } = useStockPlaces();
 
   // Fetch invoices mutation
-  const { mutate: searchInvoices, data: invoiceData, variables: lastSearch, isPending: isLoadingInvoices } = useInvoiceSearch();
+  const {
+    mutate: searchInvoices,
+    reset: resetInvoiceSearch,
+    data: invoiceData,
+    variables: lastSearch,
+    error: searchError,
+    isPending: isLoadingInvoices,
+  } = useInvoiceSearch();
+  const isSearching = isLoadingInvoices && !isRestoringSavedInvoice;
 
   const handleDateChange = (from: string | null, to: string | null) => {
     setCalculatedFromDate(from);
@@ -179,6 +196,7 @@ export function InvoiceListTable({
     
     // If invoice number is entered, dates should be null
     const shouldUseDates = !isInvoiceNoEntered;
+    setIsRestoringSavedInvoice(false);
     
     searchInvoices(
       {
@@ -194,6 +212,7 @@ export function InvoiceListTable({
       },
       {
         onSuccess: (data) => {
+          setSavedInvoice(undefined);
           setAppliedLedgerIds(selectedLedgerIds);
           const count = selectedLedgerIds.length
             ? data.list.filter((invoice) => selectedLedgerIds.includes(Number(invoice.ledger_ID))).length
@@ -201,17 +220,61 @@ export function InvoiceListTable({
           toast.success(`Loaded ${count} invoices`);
           setCurrentPage(1);
         },
-        onError: (error) => {
-          toast.error("Failed to load invoices");
-          console.error(error);
-        },
       }
     );
   };
 
+  // A previous manual search can hide the uploaded row, even after changing the filters.
+  const showUpload = useCallback((type: number, day: string, savedBill: string | null, savedId?: number) => {
+    resetInvoiceSearch();
+    setIsRestoringSavedInvoice(false);
+    setSelectedStockPlaceIds([]);
+    setSelectedLedgerIds([]);
+    setAppliedLedgerIds([]);
+    setSelectedLedgers([]);
+    setSearchTerm("");
+    setInvoiceNo("");
+    setItemName("");
+    setCurrentPage(1);
+    setDateType("range");
+    setFromDate(day);
+    setToDate(day);
+    setBillNo(savedBill ?? "");
+    const saved = savedId && savedId > 0
+      ? queryClient.getQueryData<InvoiceSearchItem>(uploadedInvoiceRowKey(auth.getSessionId(), type, savedId))
+      : undefined;
+    if (saved && saved.bill_No === savedBill) {
+      setSavedInvoice(saved);
+      return;
+    }
+    setSavedInvoice(undefined);
+    const formatted = day.split("-").reverse().join("/");
+    setIsRestoringSavedInvoice(true);
+    searchInvoices({
+      pageSize: 0, pageNumber: 0, invType: type, spIds: [], invoiceNo: null, bill_No: savedBill, text: null,
+      fromDate: formatted + " 00:00:00", toDate: formatted + " 23:59:59",
+    }, { onSettled: () => setIsRestoringSavedInvoice(false) });
+  }, [queryClient, resetInvoiceSearch, searchInvoices, setCurrentPage]);
+
+  // Uploads started in the manual editor still return with these query parameters.
+  const openedImport = useRef(false);
+  useEffect(() => {
+    const filters = new URLSearchParams(window.location.search);
+    const day = filters.get("importedDate");
+    if (openedImport.current || !day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+    // Start after the mount effects finish so Strict Mode cannot detach the search observer mid-request.
+    const start = window.setTimeout(() => {
+      openedImport.current = true;
+      showUpload(invType, day, filters.get("importedBill")?.trim() || null, Number(filters.get("importedId")));
+    }, 0);
+    return () => window.clearTimeout(start);
+  }, [invType, showUpload]);
+
   const handleClear = () => {
+    if (isLoadingInvoices || searchError) resetInvoiceSearch();
+    setIsRestoringSavedInvoice(false);
     setSelectedInvType(invType); // Reset to the prop value
-    setSelectedStockPlaceIds([0]);
+    setSelectedStockPlaceIds([]);
     setInvoiceNo("");
     setDateType("current_month");
     setSelectedMonth("");
@@ -232,7 +295,7 @@ export function InvoiceListTable({
 
   // Filter and search
   const filteredInvoices = useMemo(() => {
-    const invoices = invoiceData?.list || [];
+    const invoices = invoiceData?.list ?? (savedInvoice ? [savedInvoice] : []);
     if (!invoices || invoices.length === 0) return [];
 
     return invoices.filter((inv) => {
@@ -250,7 +313,7 @@ export function InvoiceListTable({
         String(inv.invoiceNo ?? "").includes(search)
       );
     });
-  }, [invoiceData?.list, appliedLedgerIds, searchTerm]);
+  }, [invoiceData?.list, savedInvoice, appliedLedgerIds, searchTerm]);
 
   // Calculate stats
   const totalAmount = filteredInvoices.reduce(
@@ -263,10 +326,9 @@ export function InvoiceListTable({
   const endIndex = startIndex + pageSize;
   const paginatedInvoices = filteredInvoices.slice(startIndex, endIndex);
 
-  const isLoading = isLoadingTypes || isLoadingStockPlaces || isLoadingInvoices;
   const advancedFilterCount = [
     showInvoiceTypeFilter && selectedInvType !== invType,
-    selectedStockPlaceIds.length > 0 && !(selectedStockPlaceIds.length === 1 && selectedStockPlaceIds[0] === 0),
+    selectedStockPlaceIds.length > 0,
     billNo,
     itemName,
     selectedLedgerIds.length > 0,
@@ -279,7 +341,7 @@ export function InvoiceListTable({
   };
 
   const handleEditInvoice = (invoice: InvoiceSearchItem) => {
-    const createPage = EDIT_CREATE_PAGE[invoice.inv_Type] ?? EDIT_CREATE_PAGE[invType];
+    const createPage = INVOICE_PAGES[invoice.inv_Type]?.path ?? INVOICE_PAGES[invType]?.path;
     if (createPage) {
       router.push(`${createPage}?edit=${invoice.invCode}`);
     } else {
@@ -412,8 +474,10 @@ export function InvoiceListTable({
         onSuccess: () => {
           toast.success(`Invoice "${deleteTarget.bill_No}" deleted`);
           setDeleteTarget(null);
+          queryClient.removeQueries({ queryKey: uploadedInvoiceRowKey(auth.getSessionId(), deleteTarget.inv_Type, deleteTarget.invCode), exact: true });
+          if (savedInvoice?.invCode === deleteTarget.invCode) setSavedInvoice(undefined);
           if (lastSearch) {
-            searchInvoices(lastSearch, { onError: () => toast.error("Failed to refresh list") });
+            searchInvoices(lastSearch);
           }
         },
         onError: (error) => {
@@ -855,7 +919,7 @@ export function InvoiceListTable({
                           className="w-full h-9 justify-between font-normal"
                           disabled={isLoadingStockPlaces}
                         >
-                          {selectedStockPlaceIds.length === 0 || (selectedStockPlaceIds.length === 1 && selectedStockPlaceIds[0] === 0) ? (
+                          {selectedStockPlaceIds.length === 0 ? (
                             <span className="text-muted-foreground">All Stock Places</span>
                           ) : (
                             <span className="truncate">
@@ -871,9 +935,9 @@ export function InvoiceListTable({
                           <CommandList>
                             <CommandEmpty>No stock places found.</CommandEmpty>
                             <CommandGroup>
-                              <CommandItem onSelect={() => setSelectedStockPlaceIds([0])}>
+                              <CommandItem onSelect={() => setSelectedStockPlaceIds([])}>
                                 <Checkbox
-                                  checked={selectedStockPlaceIds.length === 1 && selectedStockPlaceIds[0] === 0}
+                                  checked={selectedStockPlaceIds.length === 0}
                                   className="mr-2"
                                 />
                                 <div className="flex-1">
@@ -884,15 +948,9 @@ export function InvoiceListTable({
                                 <CommandItem
                                   key={sp.sp_ID}
                                   onSelect={() => {
-                                    setSelectedStockPlaceIds((prev) => {
-                                      const filtered = prev.filter(id => id !== 0);
-                                      if (prev.includes(sp.sp_ID)) {
-                                        const newIds = filtered.filter((id) => id !== sp.sp_ID);
-                                        return newIds.length === 0 ? [0] : newIds;
-                                      } else {
-                                        return [...filtered, sp.sp_ID];
-                                      }
-                                    });
+                                    setSelectedStockPlaceIds((prev) => prev.includes(sp.sp_ID)
+                                      ? prev.filter((id) => id !== sp.sp_ID)
+                                      : [...prev, sp.sp_ID]);
                                   }}
                                 >
                                   <Checkbox
@@ -910,10 +968,9 @@ export function InvoiceListTable({
                         </Command>
                       </PopoverContent>
                     </Popover>
-                    {selectedStockPlaceIds.length > 0 && !(selectedStockPlaceIds.length === 1 && selectedStockPlaceIds[0] === 0) && (
+                    {selectedStockPlaceIds.length > 0 && (
                       <div className="flex flex-wrap gap-1 mt-1.5">
                         {selectedStockPlaceIds.map((spId) => {
-                          if (spId === 0) return null;
                           const sp = stockPlaces.find((s) => s.sp_ID === spId);
                           if (!sp) return null;
                           return (
@@ -925,7 +982,7 @@ export function InvoiceListTable({
                                 onClick={() => {
                                   setSelectedStockPlaceIds((prev) => {
                                     const newIds = prev.filter((id) => id !== spId);
-                                    return newIds.length === 0 ? [0] : newIds;
+                                    return newIds;
                                   });
                                 }}
                               >
@@ -957,11 +1014,11 @@ export function InvoiceListTable({
 
             <Button
               onClick={handleSearch}
-              disabled={isLoading}
+              disabled={isSearching}
               size="sm"
               className="h-9"
             >
-              {isLoadingInvoices ? (
+              {isSearching ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
                   Loading...
@@ -979,16 +1036,27 @@ export function InvoiceListTable({
             </Button>
             </div>
           </div>
+          {searchError && (
+            <p role="alert" className="text-sm text-destructive">
+              {getApiErrorMessage(searchError, "Could not load invoices.")} Select Search to try again.
+            </p>
+          )}
         </CardContent>
       </Card>
 
       {/* New button (shown even with no results, so the page isn't a dead end) */}
-      {createUrl && (
-        <div className="flex justify-end">
-          <Button size="sm" className="h-9" onClick={() => router.push(createUrl)}>
+      {(uploadPage || createUrl) && (
+        <div className="flex flex-wrap justify-end gap-2">
+          {uploadPage && <BillUpload key={selectedInvType} type={selectedInvType} title={uploadPage.title}
+            stockPlace={selectedStockPlaceIds.length === 1 ? selectedStockPlaceIds[0] : undefined}
+            disabled={false} hasDraft={false} onSaved={(day, bill, id) => {
+              showUpload(selectedInvType, day, bill, id);
+              toast.success(uploadPage.title + " saved · " + bill);
+            }} />}
+          {createUrl && <Button size="sm" className="h-9" onClick={() => router.push(createUrl)}>
             <Plus className="h-3.5 w-3.5 mr-1.5" />
             New {title.replace(/s$/, "")}
-          </Button>
+          </Button>}
         </div>
       )}
 
@@ -1149,7 +1217,7 @@ export function InvoiceListTable({
           <CardContent className="py-12 text-center">
             <Icon className="mx-auto h-12 w-12 text-muted-foreground/40" />
             <p className="mt-4 text-sm text-muted-foreground">
-              {isLoadingInvoices ? "Loading invoices..." : "No invoices found. Try adjusting your filters."}
+              {isLoadingInvoices ? "Loading invoices..." : searchError ? "Invoices could not be loaded." : "No invoices found. Try adjusting your filters."}
             </p>
           </CardContent>
         </Card>

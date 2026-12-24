@@ -51,7 +51,9 @@ export interface ChargeResult {
   grandTotal: number;
 }
 
-export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+export const INVOICE_AMOUNT_PRECISION = 2;
+const amountScale = 10 ** INVOICE_AMOUNT_PRECISION;
+export const round2 = (n: number) => Math.round((n + Number.EPSILON) * amountScale) / amountScale;
 
 /** Tax rows are recognised by name ("CGST", "Output SGST @9%", "IGST"…). */
 export function gstKindOf(ec: ExtraCharge): GstKind | null {
