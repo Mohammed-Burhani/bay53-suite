@@ -275,13 +275,16 @@ export type Review = Awaited<ReturnType<typeof reviewBill>>;
 
 export async function prepareBill(
   sessionId: string, type: number, bill: Bill, choices: ImportChoices, selectedLedgerId?: number, selectedItems?: SelectedItemIds,
+  reuseExactMatches = false,
 ): Promise<ImportResult> {
   // Refresh immediately before writing, including on retries after a partial import.
   const review = await reviewBill(sessionId, type, bill, selectedLedgerId, selectedItems);
   const supplier = isPurchaseSide(type);
   const party = billParty(bill, type);
   const useCost = supplier || !party;
-  let ledger = review.parties.find((match) => match.exact && match.record.ledger_id === choices.ledger)?.record;
+  // Another bill in the batch may already have created a master approved as new.
+  const ledgerId = reuseExactMatches && choices.ledger === 0 ? review.choices.ledger : choices.ledger;
+  let ledger = review.parties.find((match) => match.exact && match.record.ledger_id === ledgerId)?.record;
   if (ledger?.lock_Freeze || (choices.ledger && !ledger)) throw new Error("The party changed. Check matches again.");
   if (party && !ledger && review.choices.ledger !== 0) {
     throw new Error("A matching ledger now exists. Check matches again.");
@@ -291,7 +294,7 @@ export async function prepareBill(
   }
   const resolved = new Map<string, BillItemRecord>();
   for (const { key, candidates } of review.products) {
-    const id = choices.items[key];
+    const id = reuseExactMatches && choices.items[key] === 0 ? review.choices.items[key] : choices.items[key];
     const selected = candidates.find((match) => match.exact && match.record.item_ID === id);
     if (selected) resolved.set(key, selected.record);
     else if (id !== 0 || review.choices.items[key] !== 0) throw new Error("The item matches changed. Check matches again.");
