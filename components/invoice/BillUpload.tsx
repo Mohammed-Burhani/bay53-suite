@@ -1,32 +1,33 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import Image from "next/image";
-import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Camera, FileUp, Loader2, ScanLine } from "lucide-react";
+import { ArrowRight, Camera, FileUp, FolderOpen, Loader2, Save, ScanLine } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { currentActor } from "@/lib/activity-log/recorder";
 import { ACTOR_HEADER } from "@/lib/activity-log/contract";
 import { auth } from "@/lib/auth";
 import { isPurchaseSide } from "@/lib/invoices/quick-add";
-import { useStockPlaces } from "@/lib/hooks/useReports";
-import { useExtraCharges, useInvoiceCreate, useInvoiceMovementSetup } from "@/lib/hooks/useInvoices";
-import { getActiveRules } from "@/lib/invoice-validation";
-import { billUploadStockPlaces, readStockPlaceDefaults } from "@/lib/invoices/stock-place-defaults";
+import { readStockPlaceDefaults } from "@/lib/invoices/stock-place-defaults";
 import { billFormats, maxBillBytes, billQuestion, parseBill, type Bill } from "@/lib/invoices/bill";
 import {
-  billParty, checkBillNumber, checkSession, findDefaultBillItems, findDefaultBillParty, loadBillItem, loadBillPartyLedger,
-  prepareBill, resolveImportedInvoiceNumber, reviewBill, type BillItemSelections, type ImportChoices, type Review,
+  billParty, checkSession, findDefaultBillItems, findDefaultBillParty, loadBillItem, loadBillPartyLedger,
+  reviewBill, type BillItemSelections, type ImportChoices, type Review,
 } from "@/lib/invoices/bill-import";
-import { billStockSettings, calculateBillPosting, printedInvoiceNumber, uploadedInvoicePayload } from "@/lib/invoices/bill-posting";
-import { sortCharges, type ChargeInput } from "@/lib/invoices/extra-charges";
-import { confirmedInvoiceRow, uploadedInvoiceRowKey } from "@/lib/invoices/list-search";
+import { billStockSettings, calculateBillPosting } from "@/lib/invoices/bill-posting";
+import type { ChargeInput } from "@/lib/invoices/extra-charges";
+import { billDraftScope, countBillDrafts, newBillDraftKey, saveBillDraft, type BillDraft } from "@/lib/invoices/bill-drafts";
+import { billCompanyMismatch, billSubmitIssue, manualBillItems } from "@/lib/invoices/bill-submit";
+import { useBillSubmission } from "@/lib/invoices/use-bill-submission";
 import { fillBillItemFields, productKey, sameBillUnit, type BillItemRecord, type PartyRecord } from "@/lib/invoices/bill-match";
 import type { Ledger } from "@/lib/types/reports.types";
 import { getApiErrorMessage } from "@/lib/utils/api-error";
 import { BillFields, BillPostingReview, MatchReview } from "./BillReview";
 import { BillCamera } from "./BillCamera";
+import { BillDrafts } from "./BillDrafts";
 
 type Props = {
   type: number;
@@ -39,60 +40,89 @@ type Props = {
 };
 
 export function BillUpload({ type, title, stockPlace, onSaved, disabled, hasDraft, defaultOpen = false }: Props) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [view, setView] = useState<"upload" | "drafts" | null>(defaultOpen ? "upload" : null);
+  const [draft, setDraft] = useState<BillDraft>();
   const [saving, setSaving] = useState(false);
-  return <Dialog open={open} onOpenChange={(next) => { if (!saving) setOpen(next); }}>
-    <DialogTrigger asChild>
-      <Button type="button" variant="outline" disabled={disabled} size="sm" className="h-9"><FileUp />Bill Upload</Button>
-    </DialogTrigger>
-    {open && <UploadContent type={type} title={title} stockPlace={stockPlace} hasDraft={hasDraft} setSaving={setSaving}
-      onSaved={(date, billNumber, invoiceId) => { setOpen(false); onSaved(date, billNumber, invoiceId); }} />}
-  </Dialog>;
+  const scope = billDraftScope(auth.getSession(), type);
+  const queryClient = useQueryClient();
+  const countKey = ["bill-draft-count", scope] as const;
+  const { data: draftCount } = useQuery({
+    queryKey: countKey,
+    queryFn: scope === null ? skipToken : () => countBillDrafts(scope),
+    networkMode: "always",
+    retry: false,
+    refetchOnWindowFocus: "always",
+  });
+  const refreshDraftCount = () => {
+    if (scope !== null) void queryClient.invalidateQueries({ queryKey: countKey });
+  };
+  const invoiceSaved: Props["onSaved"] = (date, billNumber, invoiceId) => {
+    refreshDraftCount();
+    onSaved(date, billNumber, invoiceId);
+  };
+  return <div className="flex flex-wrap justify-end gap-2">
+    <Dialog open={view === "drafts"} onOpenChange={(next) => { if (!saving) setView(next ? "drafts" : null); }}>
+      <DialogTrigger asChild>
+        <Button type="button" variant="outline" disabled={disabled || !scope} size="sm" className="h-9"
+          aria-label={draftCount === undefined ? undefined : `Drafts ${draftCount}`}>
+          <FolderOpen />Drafts
+          {draftCount !== undefined && <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums">{draftCount}</span>}
+        </Button>
+      </DialogTrigger>
+      {view === "drafts" && scope && <BillDrafts scope={scope} type={type} title={title} hasDraft={hasDraft}
+        setSaving={setSaving} onSaved={invoiceSaved} onDeleted={refreshDraftCount}
+        onResume={(record) => { setDraft(record); setView("upload"); }} />}
+    </Dialog>
+    <Dialog open={view === "upload"} onOpenChange={(next) => {
+      if (!saving) { setDraft(undefined); setView(next ? "upload" : null); }
+    }}>
+      <DialogTrigger asChild>
+        <Button type="button" variant="outline" disabled={disabled} size="sm" className="h-9"><FileUp />Bill Upload</Button>
+      </DialogTrigger>
+      {view === "upload" && <UploadContent type={type} title={title} stockPlace={stockPlace} hasDraft={hasDraft} setSaving={setSaving}
+        initialDraft={draft} scope={scope} onDraftSaved={() => { refreshDraftCount(); setDraft(undefined); setView(null); }}
+        onSaved={(date, billNumber, invoiceId) => { setDraft(undefined); setView(null); invoiceSaved(date, billNumber, invoiceId); }} />}
+    </Dialog>
+  </div>;
 }
 
-function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft }: Omit<Props, "disabled"> & {
+function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft, initialDraft, scope, onDraftSaved }: Omit<Props, "disabled"> & {
   setSaving: (value: boolean) => void;
+  initialDraft?: BillDraft;
+  scope: string | null;
+  onDraftSaved: () => void;
 }) {
   const [sessionId] = useState(() => auth.getSessionId() ?? "");
-  const query = useQueryClient();
-  const [file, setFile] = useState<File>();
+  const [draft, setDraft] = useState(initialDraft);
+  const [file, setFile] = useState(initialDraft?.file);
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [fromCamera, setFromCamera] = useState(false);
+  const [fromCamera, setFromCamera] = useState(initialDraft?.fromCamera ?? false);
   const [preview, setPreview] = useState("");
-  const [bill, setBill] = useState<Bill>();
-  const [selectedParty, setSelectedParty] = useState<PartyRecord>();
-  const [selectedItems, setSelectedItems] = useState<BillItemSelections>({});
-  const [placeChoice, setPlaceChoice] = useState<number | null>();
-  const [review, setReview] = useState<Review>();
-  const [choices, setChoices] = useState<ImportChoices>();
-  const [chargeInputs, setChargeInputs] = useState<Record<number, ChargeInput>>({});
-  const [confirmed, setConfirmed] = useState(false);
+  const [bill, setBill] = useState<Bill | undefined>(initialDraft?.bill);
+  const [selectedParty, setSelectedParty] = useState<PartyRecord | undefined>(initialDraft?.selectedParty);
+  const [selectedItems, setSelectedItems] = useState<BillItemSelections>(initialDraft?.selectedItems ?? {});
+  const [placeChoice, setPlaceChoice] = useState(initialDraft?.stockPlace);
+  const [review, setReview] = useState<Review | undefined>(initialDraft?.review);
+  const [choices, setChoices] = useState<ImportChoices | undefined>(initialDraft?.choices);
+  const [chargeInputs, setChargeInputs] = useState<Record<number, ChargeInput>>(initialDraft?.chargeInputs ?? {});
+  const [confirmed, setConfirmed] = useState(!hasDraft && (initialDraft?.companyConfirmed ?? false));
   const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initialDraft?.issue ?? "");
   const abort = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const nativeCamera = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const placeId = useId();
-  const stockPlaceQuery = useStockPlaces();
-  const movement = billStockSettings(type).movement;
+  const { stockPlaceQuery, movement, inventoryQuery, charges, stockEffect, places, requiredPlace, save } = useBillSubmission(sessionId, type);
   const [defaultPlace] = useState(() => readStockPlaceDefaults()[movement ? "stock" : isPurchaseSide(type) ? "purchase" : "sales"]);
-  const setup = useInvoiceMovementSetup(type, movement);
-  const chargeQuery = useExtraCharges(!movement);
-  const inventoryQuery = movement ? setup : chargeQuery;
-  const charges = sortCharges(movement ? (setup.data?.extraCharges ?? []).map((charge) => ({ ...charge })) : chargeQuery.data ?? []);
-  const createInvoice = useInvoiceCreate();
-  const places = billUploadStockPlaces(stockPlaceQuery.data ?? [], movement);
-  const rules = getActiveRules(type);
-  const requiredPlace = rules.some((rule) => rule.id === "stockPlace");
   const preferredPlace = places.find((place) => place.sp_ID === (stockPlace === undefined ? defaultPlace : stockPlace))?.sp_ID
     ?? (requiredPlace && places.length === 1 ? places[0].sp_ID : null);
   const selectedPlace = placeChoice === undefined ? preferredPlace
     : places.find((place) => place.sp_ID === placeChoice)?.sp_ID ?? null;
-  const missingPlace = !!review && requiredPlace && selectedPlace === null;
-  const posting = bill && review ? calculateBillPosting(bill, type, charges, chargeInputs, setup.data?.stockEffect) : undefined;
-  const postingIssue = review && (inventoryQuery.isLoading ? "Loading ERP tax and stock settings…"
+  const missingPlace = !!review && (requiredPlace || placeChoice != null) && selectedPlace === null;
+  const posting = bill && review ? calculateBillPosting(bill, type, charges, chargeInputs, stockEffect) : undefined;
+  const postingIssue = review && (!inventoryQuery.isSuccess && !inventoryQuery.isError ? "Loading ERP tax and stock settings…"
     : inventoryQuery.isError ? "Could not load ERP tax and stock settings."
     : posting?.issue);
 
@@ -198,10 +228,41 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft }
   const missingAccount = newItems && (!choices.sales || !choices.purchase || !choices.costing);
   const missingParty = newParty && (!party.city.trim() || !choices.group);
   const company = auth.getSession()?.company;
-  const own = bill && (isPurchaseSide(type) ? bill.buyer : bill.seller);
-  const differentCompany = !!(bill && billParty(bill, type) && own?.gstin && company?.gstNo
-    && own.gstin.toUpperCase() !== company.gstNo.toUpperCase());
+  const differentCompany = !!bill && billCompanyMismatch(type, bill);
   const needsConfirmation = review && (hasDraft || differentCompany);
+  const confirmationIssue = bill && choices ? billSubmitIssue(type, bill, choices, selectedParty?.ledger_id) : "";
+  const ready = !!(review && choices && posting && !postingIssue && !confirmationIssue && !missingPlace
+    && (!differentCompany || confirmed));
+
+  function snapshot(source: File, key: string, id: string, revision: string): BillDraft {
+    return {
+      id, scope: key, revision, updatedAt: Date.now(), file: source, fromCamera, bill, selectedParty, selectedItems,
+      stockPlace: placeChoice ?? selectedPlace, review, choices, chargeInputs,
+      companyConfirmed: differentCompany && confirmed, status: ready ? "ready" : "draft",
+    };
+  }
+
+  async function saveDraft() {
+    if (!file || !scope || busy || abort.current) return;
+    abort.current = new AbortController();
+    setSaving(true);
+    setBusy("Saving draft…");
+    setError("");
+    try {
+      checkSession(sessionId);
+      const next = snapshot(file, scope, draft?.id ?? newBillDraftKey(), newBillDraftKey());
+      await saveBillDraft(next, draft?.revision);
+      toast.success(ready ? "Draft ready to create" : "Bill draft saved");
+      onDraftSaved();
+    } catch (cause) {
+      setError(getApiErrorMessage(cause, "Could not save this draft."));
+    } finally {
+      abort.current = null;
+      setSaving(false);
+      setBusy("");
+    }
+  }
+
   const work = async () => {
     if (busy || !file || question || missingPlace || postingIssue || abort.current) return;
     const controller = new AbortController();
@@ -210,8 +271,7 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft }
     let mastersMayHaveChanged = false;
     try {
       checkSession(sessionId);
-      const itemIds = Object.fromEntries(Object.entries(selectedItems).flatMap(([key, pick]) =>
-        pick.manual ? [[key, pick.item.item_ID] as const] : []));
+      const itemIds = manualBillItems(selectedItems);
       if (!bill) {
         setBusy("Reading document");
         const actor = currentActor();
@@ -243,34 +303,20 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft }
       } else if (!review || !choices) {
         setBusy("Checking ERP records");
         const matches = await reviewBill(sessionId, type, bill, selectedParty?.ledger_id, itemIds);
-        setReview(matches);
-        setChoices(matches.choices);
+        if (!controller.signal.aborted) {
+          setReview(matches);
+          setChoices(matches.choices);
+        }
       } else {
-        if (!posting || missingAccount || missingParty || (needsConfirmation && !confirmed)
-          || choices.ledger === null || Object.values(choices.items).includes(null)) return;
+        if (!ready || (needsConfirmation && !confirmed)) return;
         setSaving(true);
         setBusy(creates ? "Creating ERP records" : "Creating invoice");
-        const save = async () => {
-          const place = selectedPlace ?? 0;
-          const printedNumber = printedInvoiceNumber(bill.number);
-          if (printedNumber === 0) throw new Error("The printed invoice number must be greater than zero.");
-          const number = await resolveImportedInvoiceNumber(sessionId, type, place, printedNumber ?? 0);
-          mastersMayHaveChanged = creates;
-          const prepared = await prepareBill(sessionId, type, bill, choices, selectedParty?.ledger_id, itemIds);
-          await checkBillNumber(sessionId, type, bill.number, prepared.ledger?.ledger_id);
-          checkSession(sessionId);
-          setBusy("Creating invoice");
-          const payload = uploadedInvoicePayload(prepared, type, place, number, posting);
-          const saved = await createInvoice.mutateAsync(payload);
-          const row = confirmedInvoiceRow(saved, payload, prepared.ledger?.name, places.find((entry) => entry.sp_ID === place)?.name);
-          if (row && !controller.signal.aborted) {
-            query.setQueryData(uploadedInvoiceRowKey(sessionId, type, row.invCode), row);
-          }
-          return { billNumber: saved?.bill_No || payload.bill_No, invoiceId: row?.invCode };
-        };
-        const result = navigator.locks
-          ? await navigator.locks.request("bay53-bill-save", { signal: controller.signal }, save)
-          : await save();
+        mastersMayHaveChanged = creates || !!draft;
+        const result = await save({
+          bill, choices, stockPlace: selectedPlace, partyId: selectedParty?.ledger_id, selectedItems, chargeInputs,
+          companyConfirmed: confirmed, onPrepared: () => setBusy("Creating invoice"), onDraftUpdated: setDraft,
+        }, draft && snapshot(file, draft.scope, draft.id, draft.revision), controller.signal);
+        if (result.cleanupWarning) toast.warning(result.cleanupWarning);
         if (!controller.signal.aborted) onSaved(bill.date, result.billNumber, result.invoiceId);
       }
       body.current?.scrollTo(0, 0);
@@ -289,9 +335,6 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft }
       }
     } finally {
       if (review) {
-        for (const key of ["items", "item-search", "ledgers", "ledgers-by-group"]) {
-          void query.invalidateQueries({ queryKey: [key] });
-        }
         setSaving(false);
       }
       setBusy("");
@@ -300,7 +343,7 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft }
   };
 
   return <DialogContent className={"[&>button]:size-8 [&>button]:flex [&>button]:items-center [&>button]:justify-center [&>button]:top-2 [&>button]:right-2 flex max-h-[94dvh] flex-col gap-0 overflow-hidden p-0 " + (cameraOpen ? "sm:max-w-2xl" : file ? "sm:max-w-5xl" : "sm:max-w-lg")}
-    showCloseButton={!review || !busy} onInteractOutside={(event) => { if (file || cameraOpen) event.preventDefault(); }}>
+    showCloseButton={!busy} onInteractOutside={(event) => { if (file || cameraOpen) event.preventDefault(); }}>
     <DialogHeader className="border-b px-5 py-4 pr-10 text-left">
       <DialogTitle>{cameraOpen ? "Scan bill" : review ? "Confirm ERP matches" : bill ? "Review bill details" : "Bill Upload"}</DialogTitle>
       <DialogDescription>{title} · {auth.getSession()?.company?.compName}</DialogDescription>
@@ -360,7 +403,7 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft }
           {review && choices && posting
             ? <>
               <BillPostingReview bill={bill} change={setBill} posting={posting}
-                showPayment={!movement && type !== 2} perLineStock={billStockSettings(type, setup.data?.stockEffect).perLine}
+                showPayment={!movement && type !== 2} perLineStock={billStockSettings(type, stockEffect).perLine}
                 charges={charges} inputs={chargeInputs}
                 setInput={(id, charge) => setChargeInputs((inputs) => ({ ...inputs, [id]: charge }))} />
               <MatchReview review={review} bill={bill} type={type} choices={choices} change={setChoices} />
@@ -375,6 +418,7 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft }
       {question && <p role="status" className="text-sm text-amber-800 dark:text-amber-300">{question}</p>}
       {missingAccount && <p role="status" className="text-sm text-destructive">Select both posting accounts and a costing method for the new items.</p>}
       {missingPlace && <p role="status" className="text-sm text-destructive">Choose a stock place before creating the invoice.</p>}
+      {confirmationIssue && !missingAccount && !missingParty && <p role="status" className="text-sm text-destructive">{confirmationIssue}</p>}
       {postingIssue && <p role="status" className="text-sm text-destructive">
         {postingIssue} {inventoryQuery.isError && <button className="underline" type="button" onClick={() => void inventoryQuery.refetch()}>Retry</button>}
       </p>}
@@ -386,7 +430,10 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft }
       </label>}
       {file && <div className="flex flex-wrap items-center justify-end gap-2">
         {review && <Button variant="ghost" disabled={!!busy} onClick={() => { setReview(undefined); setChoices(undefined); setConfirmed(false); setError(""); }}>Back</Button>}
-        <Button disabled={!!busy || !!question || !!postingIssue || missingAccount || missingParty || missingPlace || (!!needsConfirmation && !confirmed) || choices?.ledger === null || Object.values(choices?.items ?? {}).includes(null)}
+        <Button type="button" variant="outline" disabled={!!busy || !scope} onClick={() => void saveDraft()}>
+          <Save />{ready ? "Save ready draft" : draft ? "Update draft" : "Save draft"}
+        </Button>
+        <Button type="button" disabled={!!busy || !!question || (!!review && (!ready || (!!needsConfirmation && !confirmed)))}
           onClick={work}>
           {busy ? <><Loader2 className="animate-spin" />{busy}</> : !bill ? <><ScanLine />{fromCamera ? "Upload & read with Gemini" : "Read with Gemini"}</>
             : <>{review ? "Confirm & create " + title.toLowerCase() : "Check matches"}<ArrowRight /></>}

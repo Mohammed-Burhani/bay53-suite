@@ -87,6 +87,23 @@ describe("bill import", () => {
     expect(await findDefaultBillItems("demo", 1, { ...bill, lines: [{ ...line, sku: "A" }] })).toEqual({});
   });
 
+  it("reuses exact masters created since a batch draft was reviewed", async () => {
+    const { choices } = await reviewBill("demo", 1, bill);
+    expect(choices.ledger).toBe(0);
+    expect(choices.items[productKey(line)]).toBe(0);
+
+    vi.mocked(reportsService.searchLedgers).mockResolvedValue([...accounts, customer]);
+    vi.mocked(reportsService.searchItems).mockResolvedValue([item]);
+    const posted = await prepareBill("demo", 1, bill, choices, undefined, undefined, true);
+    expect(posted.ledger?.ledger_id).toBe(30);
+    expect(posted.items.map((row) => row.item_ID)).toEqual([51, 51]);
+    expect(ledgerService.create).not.toHaveBeenCalled();
+    expect(itemService.create).not.toHaveBeenCalled();
+
+    vi.mocked(reportsService.searchItems).mockResolvedValue([item, { ...item, item_ID: 52 }]);
+    await expect(prepareBill("demo", 1, bill, choices, undefined, undefined, true)).rejects.toThrow("The item matches changed.");
+  });
+
   it("reuses a manually selected item at the bill rate and rejects an incompatible unit", async () => {
     const replacement = { ...item, item_ID: 52, std_Sell_Rate: 45, name: "Copy Paper", item_CodeTxt: "CP" };
     vi.mocked(reportsService.searchLedgers).mockResolvedValue([...accounts, customer]);
