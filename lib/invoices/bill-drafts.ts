@@ -10,6 +10,7 @@ export type BillDraft = {
   revision: string;
   updatedAt: number;
   file: File;
+  additionalFiles?: File[];
   fromCamera: boolean;
   bill?: Bill;
   selectedParty?: PartyRecord;

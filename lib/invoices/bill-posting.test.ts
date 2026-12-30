@@ -23,6 +23,26 @@ const item = {
 const prepared = { bill, ledger, items: [item], sales: 303, purchase: 304, sessionId: "demo" };
 
 describe("direct bill posting", () => {
+  it("posts scanned delivery as a flat amount even on a draft with a legacy GST rate", () => {
+    const scanned = { ...bill, deliveryAmount: "100", deliveryGst: "18", total: "2814" };
+    const posting = calculateBillPosting(scanned, 1, charges, {});
+    const payload = uploadedInvoicePayload({ ...prepared, bill: scanned }, 1, 4, 964, posting);
+    expect(payload).toMatchObject({ item_SubTotal: 2300, extra_SubTotal: 514, grandTotal: 2814 });
+    expect(payload.invoiceItemDetail).toHaveLength(1);
+    expect(payload.invoiceExtraCharges.map((charge) => charge.amount)).toEqual([207, 207, 100]);
+    expect(payload.invoiceExtraCharges[2]).toMatchObject({ extra_Charge_ID: 12, vatPer: 0, perVal: 0, taxEffect: false });
+    const duplicate = { 12: { enabled: true, amount: 100, percent: 0 } };
+    expect(calculateBillPosting(scanned, 1, charges, duplicate).issue).toMatch(/duplicate/);
+  });
+
+  it("requires a choice for ambiguous delivery", () => {
+    const masters = [...charges, { ...charges[2], name: "Delivery Charges", extraCharges_ID: 13, taxPercent: 0 }];
+    const scanned = { ...bill, deliveryAmount: "100", total: "2814" };
+    expect(calculateBillPosting(scanned, 1, masters, {}).issue).toMatch(/Choose/);
+    expect(calculateBillPosting({ ...scanned, deliveryChargeId: 13 }, 1, masters, {}).issue).toBe("");
+    expect(calculateBillPosting(scanned, 1, charges.slice(0, 2), {}).issue).toMatch(/Configure/);
+  });
+
   it("uses the final numeric segment of the printed bill number", () => {
     expect(printedInvoiceNumber("TC/2022-23/684110")).toBe(684110);
     expect(printedInvoiceNumber("TC/2022-23/00017 ")).toBe(17);
@@ -56,14 +76,14 @@ describe("direct bill posting", () => {
     expect(confirmedInvoiceRow({ bill_No: "I/964" }, payload)).toBeUndefined();
   });
 
-  it("requires correct totals and lets the user reconcile taxed extra charges", () => {
-    const withFreight = { ...bill, total: "2832" };
+  it("reconciles manually added extra charges as amounts", () => {
+    const withFreight = { ...bill, total: "2814" };
     expect(calculateBillPosting(withFreight, 1, charges, {}).issue).toMatch(/Reconcile/);
     const posting = calculateBillPosting(withFreight, 1, charges, { 12: { enabled: true, amount: 100, percent: 0 } });
     expect(posting.issue).toBe("");
-    expect(posting.totals.grandTotal).toBe(2832);
+    expect(posting.totals.grandTotal).toBe(2814);
     expect(uploadedInvoicePayload({ ...prepared, bill: withFreight }, 1, 4, 964, posting)
-      .invoiceExtraCharges.map((charge) => charge.amount)).toEqual([216, 216, 100]);
+      .invoiceExtraCharges.map((charge) => charge.amount)).toEqual([207, 207, 100]);
     expect(calculateBillPosting({ ...bill, payment: "" }, 1, charges, {}).issue).toMatch(/payment/);
   });
 

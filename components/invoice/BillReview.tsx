@@ -8,10 +8,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useGroupSearch, useItemSearch, useLedgersByGroup } from "@/lib/hooks/useReports";
 import { useItemById } from "@/lib/hooks/useItemMaster";
 import { useDebouncedValue } from "@/lib/hooks/useDebouncedValue";
-import { billTotal, emptyLine, type Bill, type BillLine, type BillParty } from "@/lib/invoices/bill";
+import { billGstinKey, emptyLine, type Bill, type BillLine, type BillParty } from "@/lib/invoices/bill";
 import { billItemRecord, billParty, billPartyLedgers, partyFromLedger, type BillItemSelections, type ImportChoices, type Review } from "@/lib/invoices/bill-import";
-import { billItemRate, productKey, type BillItemRecord, type PartyRecord } from "@/lib/invoices/bill-match";
-import { paymentModes, type calculateBillPosting } from "@/lib/invoices/bill-posting";
+import { billItemRate, canChooseBillItem, canCreateBillItem, productKey, type BillItemRecord, type PartyRecord } from "@/lib/invoices/bill-match";
+import { isDeliveryCharge, paymentModes, type calculateBillPosting } from "@/lib/invoices/bill-posting";
 import { defaultInput, gstKindOf, type ChargeInput } from "@/lib/invoices/extra-charges";
 import { isPurchaseSide } from "@/lib/invoices/quick-add";
 import { COSTING_ON_OPTIONS } from "@/lib/types/item.types";
@@ -45,9 +45,9 @@ function BillPartyPicker({ party, supplier, selected, onSelect }: {
   const ledgers = useMemo(() => billPartyLedgers(ledgerQuery.data ?? [], groupQuery.data ?? [], supplier),
     [ledgerQuery.data, groupQuery.data, supplier]);
   const term = search.trim().replace(/^#\s*/, "").toLowerCase();
-  const gstin = party.gstin.trim().toLowerCase();
+  const gstin = billGstinKey(party.gstin);
   const name = party.name.trim().toLowerCase();
-  const gstMatches = gstin ? ledgers.filter((row) => row.gstNo?.toLowerCase() === gstin) : [];
+  const gstMatches = gstin ? ledgers.filter((row) => billGstinKey(row.gstNo) === gstin) : [];
   const nameMatches = name ? ledgers.filter((row) => row.name.toLowerCase().includes(name)) : [];
   const suggestions = [...new Map([...gstMatches, ...nameMatches].map((row) => [row.ledger_id, row])).values()];
   const matches = term ? ledgers.filter((row) => [
@@ -170,8 +170,9 @@ function BillItemPicker({ line, selected, useCost, onSelect }: {
   </div>;
 }
 
-export function BillFields({ bill, type, change, selectedParty, selectParty, selectedItems, selectItem }: {
+export function BillFields({ bill, type, change, selectedParty, selectParty, selectedItems, selectItem, posting, chargesReady }: {
   bill: Bill; type: number; change: (value: Bill) => void;
+  posting: ReturnType<typeof calculateBillPosting>; chargesReady: boolean;
   selectedParty?: PartyRecord; selectParty: (row?: Ledger) => void;
   selectedItems: BillItemSelections; selectItem: (index: number, item?: BillItemRecord) => void;
 }) {
@@ -180,8 +181,8 @@ export function BillFields({ bill, type, change, selectedParty, selectParty, sel
   const party = selectedParty ? partyFromLedger(selectedParty) : scannedParty;
   const company = auth.getSession()?.company;
   const own = supplier ? bill.buyer : bill.seller;
-  const total = billTotal(bill.lines, bill.supply === "inter");
-  const mismatch = party && own.gstin && company?.gstNo && own.gstin.toUpperCase() !== company.gstNo.toUpperCase();
+  const total = posting.totals.grandTotal;
+  const mismatch = party && own.gstin && company?.gstNo && billGstinKey(own.gstin) !== billGstinKey(company.gstNo);
   const patch = (values: Partial<Bill>) => change({ ...bill, ...values });
   const updateLine = (index: number, values: Partial<BillLine>) =>
     patch({ lines: bill.lines.map((line, i) => i === index ? { ...line, ...values } : line) });
@@ -201,11 +202,22 @@ export function BillFields({ bill, type, change, selectedParty, selectParty, sel
           </select>
         </label>
         <Field label="Printed total (₹)" type="number" value={bill.total} change={(total) => patch({ total })} />
+        <DeliveryFields bill={bill} posting={posting} change={change} />
+        {chargesReady && posting.delivery.issue && <p className="col-span-full text-sm text-amber-700 dark:text-amber-400">
+          {posting.delivery.issue}
+        </p>}
       </>}
     </div>
     {party && scannedParty && <section className="space-y-3 border-t pt-4">
       <h3 className="font-semibold">{supplier ? "Supplier" : "Customer"}</h3>
       <BillPartyPicker party={scannedParty} supplier={supplier} selected={selectedParty} onSelect={selectParty} />
+      {selectedParty && billGstinKey(scannedParty.gstin) && billGstinKey(scannedParty.gstin) !== billGstinKey(selectedParty.gstNo) &&
+        <div className="space-y-2 rounded-md border border-amber-300 p-3 text-sm">
+          <p>The scanned GSTIN {scannedParty.gstin} differs from the selected ledger ({selectedParty.gstNo || "no GSTIN"}).</p>
+          <Button type="button" variant="outline" size="sm" onClick={() => patch({
+            [supplier ? "seller" : "buyer"]: { ...scannedParty, gstin: selectedParty.gstNo ?? "" },
+          })}>Use ledger GSTIN</Button>
+        </div>}
       <div className="grid grid-cols-2 gap-3">
         {(["name", "gstin", "address", "area", "city", "pin"] as const).map((key) =>
           <div key={key} className={key === "address" || key === "name" ? "col-span-2" : ""}>
@@ -243,10 +255,10 @@ export function BillFields({ bill, type, change, selectedParty, selectParty, sel
               change={(value) => updateLine(index, { [key]: value })} />
           </div>)}
       </fieldset>)}
-      {party && <div className="flex flex-wrap justify-between gap-2 text-sm">
-        <span>Calculated with GST</span><strong>₹{total.toFixed(2)}</strong>
+      {party && chargesReady && !posting.delivery.issue && !posting.totals.missingGst.length && <div className="flex flex-wrap justify-between gap-2 text-sm">
+        <span>Calculated with GST and extras</span><strong>₹{total.toFixed(2)}</strong>
         {bill.total && Number(bill.total) !== total && <p className="basis-full text-amber-700 dark:text-amber-400">
-          Check the rates, discounts and tax. You can add charges or round off in the form before saving.
+          Check the rates, discounts, tax and delivery. You can add other charges after checking matches.
         </p>}
       </div>}
     </section>
@@ -274,6 +286,28 @@ export function BillFields({ bill, type, change, selectedParty, selectParty, sel
 
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
 
+function DeliveryFields({ bill, posting, change }: {
+  bill: Bill; posting: ReturnType<typeof calculateBillPosting>; change: (bill: Bill) => void;
+}) {
+  const { master, choices } = posting.delivery;
+  return <>
+    <Field label="Delivery amount (₹)" type="number" value={bill.deliveryAmount ?? ""}
+      change={(deliveryAmount) => change({ ...bill, deliveryAmount,
+        ...(!deliveryAmount && { deliveryChargeId: undefined }) })} />
+    {!!Number(bill.deliveryAmount) && <>
+      <label className={labelStyle + " col-span-full"}>Delivery extra charge
+        <select className={selectStyle} value={master?.extraCharges_ID ?? ""}
+          onChange={(event) => change({ ...bill, deliveryChargeId: Number(event.target.value) })}>
+          <option value="" disabled>Choose an ERP charge</option>
+          {choices.map((row) => <option key={row.extraCharges_ID} value={row.extraCharges_ID}>
+            {row.name}
+          </option>)}
+        </select>
+      </label>
+    </>}
+  </>;
+}
+
 export function BillPostingReview({ bill, change, showPayment, perLineStock, posting, charges, inputs, setInput }: {
   bill: Bill; change: (bill: Bill) => void; showPayment: boolean; perLineStock: boolean;
   posting: ReturnType<typeof calculateBillPosting>;
@@ -282,7 +316,8 @@ export function BillPostingReview({ bill, change, showPayment, perLineStock, pos
 }) {
   const extras = charges.filter((charge) => !gstKindOf(charge));
   const added = extras.filter((charge) => inputs[charge.extraCharges_ID]?.enabled);
-  const available = extras.filter((charge) => !inputs[charge.extraCharges_ID]?.enabled);
+  const available = extras.filter((charge) => !inputs[charge.extraCharges_ID]?.enabled &&
+    (!Number(bill.deliveryAmount) || (!isDeliveryCharge(charge) && charge.extraCharges_ID !== posting.delivery.master?.extraCharges_ID)));
   return <section className="space-y-3 rounded-lg border p-4">
     <h3 className="font-semibold">Invoice to create</h3>
     <p className="break-words text-sm text-muted-foreground">{bill.number} · {bill.date}</p>
@@ -303,15 +338,15 @@ export function BillPostingReview({ bill, change, showPayment, perLineStock, pos
         <option value="out">Remove stock</option>
       </select>
     </label>)}
+    {!posting.movement && <div className="grid grid-cols-2 gap-3"><DeliveryFields bill={bill} posting={posting} change={change} /></div>}
     {extras.length > 0 && <details className="space-y-3">
       <summary className="min-h-9 cursor-pointer py-2 text-sm font-medium">Extra charges{added.length ? " (" + added.length + ")" : ""}</summary>
       {added.map((charge) => {
         const id = charge.extraCharges_ID;
-        const key = charge.percentBased ? "percent" : "amount";
         return <div key={id} className="flex items-end gap-2">
           <div className="min-w-0 flex-1">
-            <Field label={charge.name + (charge.percentBased ? " (%)" : " (₹)")} type="number" value={String(inputs[id][key])}
-              change={(value) => setInput(id, { ...inputs[id], [key]: Math.max(0, Number(value) || 0) })} />
+            <Field label={charge.name + " (₹)"} type="number" value={String(posting.delivery.inputs[id]?.amount ?? 0)}
+              change={(value) => setInput(id, { enabled: true, percent: 0, amount: Math.max(0, Number(value) || 0) })} />
           </div>
           <Button variant="ghost" size="icon" aria-label={"Remove " + charge.name}
             onClick={() => setInput(id, { ...inputs[id], enabled: false })}><Trash2 /></Button>
@@ -320,7 +355,7 @@ export function BillPostingReview({ bill, change, showPayment, perLineStock, pos
       {available.length > 0 && <label className={labelStyle}>Add an extra charge
         <select className={selectStyle} value="" onChange={(event) => {
           const charge = available.find((entry) => entry.extraCharges_ID === Number(event.target.value));
-          if (charge) setInput(charge.extraCharges_ID, { ...defaultInput(charge), enabled: true });
+          if (charge) setInput(charge.extraCharges_ID, { ...defaultInput(charge), percent: 0, enabled: true });
         }}>
           <option value="">Choose charge</option>
           {available.map((charge) => <option key={charge.extraCharges_ID} value={charge.extraCharges_ID}>{charge.name}</option>)}
@@ -381,14 +416,24 @@ export function MatchReview({ review, bill, type, choices, change }: {
       <h3 className="font-medium">{line.name}</h3>
       <p className="text-sm text-muted-foreground">{[line.sku, line.hsn, "₹" + line.rate + " / " + line.unit, line.gst && line.gst + "% GST"].filter(Boolean).join(" · ")}</p>
       <Picker label="Item master" value={choices.items[key]} options={[
-        ...(review.choices.items[key] === 0 ? [{ id: 0, name: "Create new item" }] : []),
-        ...candidates.map(({ record, differences }) => ({
-          id: record.item_ID, disabled: differences.length > 0,
-          name: "Use #" + record.item_ID + " · " + [record.name, record.item_CodeTxt, record.hsnNo, record.std_Unit].filter(Boolean).join(" · "),
-        })),
-      ]} change={(id) => patch({ items: { ...choices.items, [key]: id } })} />
+        ...(canCreateBillItem(line, candidates) ? [{ id: 0, name: "Create new item" }] : []),
+        ...candidates.map((candidate) => {
+          const { record } = candidate;
+          const rate = billItemRate(record, supplier || !party);
+          return {
+            id: record.item_ID, disabled: !canChooseBillItem(candidate),
+            name: "Use #" + record.item_ID + " · " + [record.name, record.item_CodeTxt, record.hsnNo, record.std_Unit,
+              Number.isFinite(rate) && money.format(rate),
+              Number.isFinite(record.vatPer) && record.vatPer + "% GST"].filter(Boolean).join(" · "),
+          };
+        }),
+      ]} change={(id) => patch({ items: { ...choices.items, [key]: id }, confirmedItems: { ...choices.confirmedItems, [key]: id } })} />
       {candidates.filter((row) => !row.exact).map(({ record, differences }) =>
         <p key={record.item_ID} className="text-xs text-muted-foreground">Item #{record.item_ID} differs in {differences.join(", ")}.</p>)}
+      {candidates.some((row) => canChooseBillItem(row) && row.differences.includes("price")) &&
+        <p className="text-xs text-muted-foreground">Using the existing item keeps the rate printed on this bill.</p>}
+      {!canCreateBillItem(line, candidates) && !candidates.some(canChooseBillItem) &&
+        <p className="text-sm text-destructive">This SKU already exists. Go back to check the line or select the correct item by ID.</p>}
     </section>)}
     {!creating && party && review[postingSide].length > 0 && <Picker
       label={supplier ? "Purchase posting account" : "Sales posting account"} value={choices[postingSide]}

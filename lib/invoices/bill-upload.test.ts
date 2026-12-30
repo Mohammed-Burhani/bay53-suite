@@ -29,6 +29,34 @@ afterEach(() => {
 });
 
 describe("bill upload route", () => {
+  async function uploadPages(pages: Blob[]) {
+    const form = new FormData();
+    for (const page of pages) form.append("page", page);
+    const request = new Request("http://localhost/api/bill-upload", { method: "POST", body: form });
+    request.headers.set("Content-Length", String((await request.clone().arrayBuffer()).byteLength));
+    return POST(request);
+  }
+
+  it("reads ordered images and PDFs together as one invoice", async () => {
+    const jpeg = new Uint8Array([255, 216, 255, 1]);
+    const pdf = "%PDF-page-two";
+    const text = JSON.stringify({ buyer: {}, seller: {}, lines: [{ name: "First" }, { name: "Second" }] });
+    send.mockResolvedValueOnce(Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text }] } }] }));
+    const response = await uploadPages([new Blob([jpeg], { type: "image/jpeg" }), new Blob([pdf], { type: "application/pdf" })]);
+    expect((await response.json()).lines.map((line: { name: string }) => line.name)).toEqual(["First", "Second"]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(send.mock.calls[0][1].body).contents[0].parts.slice(1)).toEqual([
+      { inlineData: { mimeType: "image/jpeg", data: Buffer.from(jpeg).toString("base64") } },
+      { inlineData: { mimeType: "application/pdf", data: Buffer.from(pdf).toString("base64") } },
+    ]);
+  });
+
+  it("rejects the entire upload if a later page is invalid", async () => {
+    const response = await uploadPages(["%PDF-good", "bad"].map((page) => new Blob([page], { type: "application/pdf" })));
+    expect(response.status).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("requires a verified ERP session before sending a document", async () => {
     identifyCaller.mockResolvedValue({ ok: false, status: 401, error: "Expired" });
     const request = upload();
@@ -82,13 +110,17 @@ describe("bill upload route", () => {
   });
 
   it("returns uncached bill fields and ignores ERP identifiers from the model", async () => {
-    const text = JSON.stringify({ buyer: {}, seller: {}, number: "B1", invType: 9, lines: [{ name: "Ink", item_ID: 50 }] });
+    const text = JSON.stringify({ buyer: {}, seller: {}, number: "B1", invType: 9, deliveryAmount: "100",
+      deliveryGst: "18", deliveryChargeId: 111, lines: [{ name: "Ink", item_ID: 50 }] });
     send.mockResolvedValueOnce(Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text }] } }] }));
     const response = await POST(upload());
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     const bill = await response.json();
     expect(bill.number).toBe("B1");
+    expect(bill.deliveryAmount).toBe("100");
+    expect(bill).not.toHaveProperty("deliveryGst");
+    expect(bill).not.toHaveProperty("deliveryChargeId");
     expect(bill).not.toHaveProperty("invType");
     expect(bill.lines[0]).not.toHaveProperty("item_ID");
   });

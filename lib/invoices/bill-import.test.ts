@@ -42,6 +42,92 @@ beforeEach(() => {
 });
 
 describe("bill import", () => {
+  it("matches the whole GSTIN even when short and rechecks it before saving", async () => {
+    const scanned = { ...bill, buyer: { ...buyer, gstin: "33 abC 123" } };
+    const full = { ...customer, gstNo: "33ABC123X" };
+    const exact = { ...customer, ledger_id: 31, gstNo: "33ABC123" };
+    vi.mocked(reportsService.searchLedgers).mockResolvedValue([full]);
+    expect(await findDefaultBillParty("demo", 1, scanned)).toBeUndefined();
+    vi.mocked(reportsService.searchLedgers).mockResolvedValue([...accounts, full, exact]);
+    expect((await findDefaultBillParty("demo", 1, scanned))?.ledger_id).toBe(31);
+    const review = await reviewBill("demo", 1, scanned, 31);
+    vi.mocked(ledgerService.getRecord).mockResolvedValue({ gstNo: full.gstNo });
+    await expect(prepareBill("demo", 1, scanned, review.choices, 31)).rejects.toThrow(/GSTIN differs/);
+    expect(itemService.create).not.toHaveBeenCalled();
+  });
+
+  it("does not guess between same-name ledgers without a scanned GSTIN", async () => {
+    vi.mocked(reportsService.searchLedgers).mockResolvedValue([customer, { ...customer, ledger_id: 31, gstNo: "33XYZ" }]);
+    expect(await findDefaultBillParty("demo", 1, bill)).toBeUndefined();
+    expect((await reviewBill("demo", 1, bill)).choices.ledger).toBeNull();
+  });
+
+  it("uses a matching SKU across printed names and unit aliases, checking HSN and price", async () => {
+    const printed = { ...line, name: "Copy paper", sku: "ab - 12", unit: "Nos." };
+    const scanned = { ...bill, lines: [printed, line] };
+    vi.mocked(reportsService.searchItems).mockResolvedValue([{ ...item, item_CodeTxt: "AB-12" }]);
+    vi.mocked(itemService.getById).mockResolvedValue({ id: 51, hsnSacNo: "4802" });
+    const defaults = await findDefaultBillItems("demo", 1, scanned);
+    expect(defaults[productKey(printed)]?.item.item_ID).toBe(51);
+    expect(defaults[productKey(line)]?.item.item_ID).toBe(51);
+    expect(reportsService.searchItems).toHaveBeenCalledTimes(1);
+    vi.mocked(itemService.getById).mockResolvedValue({ id: 51, hsnSacNo: "9999" });
+    expect(await findDefaultBillItems("demo", 1, scanned)).toEqual({});
+  });
+
+  it("asks before using a different catalog price and preserves the printed rate", async () => {
+    vi.mocked(reportsService.searchLedgers).mockResolvedValue([...accounts, customer]);
+    vi.mocked(reportsService.searchItems).mockResolvedValue([{ ...item, std_Sell_Rate: 45 }]);
+    const key = productKey(line);
+    const { choices } = await reviewBill("demo", 1, bill);
+    expect(choices.items[key]).toBeNull();
+    const selected = { ...choices, items: { [key]: 51 } };
+    await expect(prepareBill("demo", 1, bill, selected)).rejects.toThrow(/matches changed/);
+    const prepared = await prepareBill("demo", 1, bill, { ...selected, confirmedItems: selected.items });
+    expect(prepared.items.map((row) => row.item_ID)).toEqual([51, 51]);
+    expect(prepared.bill.lines[0].rate).toBe("40");
+    expect(itemService.create).not.toHaveBeenCalled();
+  });
+
+  it("keeps saved draft keys stable and supports an ERP that requires a named search", async () => {
+    const printed = { ...line, name: "Paper - A4", unit: "Nos" };
+    const key = productKey(printed);
+    expect(key).toBe(JSON.stringify(["PAPER - A4", "", "4802", "NOS", 40, 18]));
+    vi.mocked(reportsService.searchItems).mockImplementation(async ({ name }) =>
+      name === printed.name ? [{ ...item, particular: "Paper-A4" }] : []);
+    const defaults = await findDefaultBillItems("demo", 1, { ...bill, lines: [printed] });
+    expect(defaults[key]?.item.item_ID).toBe(51);
+  });
+
+  it("verifies the ID returned by Item/Create even if search has not refreshed yet", async () => {
+    vi.mocked(reportsService.searchLedgers).mockResolvedValue([...accounts, customer]);
+    vi.mocked(itemService.create).mockResolvedValue({ id: 51 });
+    vi.mocked(itemService.getById).mockResolvedValue({ ...item, hsnNo: "4802" });
+    const { choices } = await reviewBill("demo", 1, bill);
+    const prepared = await prepareBill("demo", 1, bill, choices);
+    expect(prepared.items.map((row) => row.item_ID)).toEqual([51, 51]);
+    expect(itemService.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("rechecks a duplicate response and reuses only a single exact item", async () => {
+    vi.mocked(reportsService.searchLedgers).mockResolvedValue([...accounts, customer]);
+    const { choices } = await reviewBill("demo", 1, bill);
+    vi.mocked(itemService.create).mockImplementation(async () => {
+      vi.mocked(reportsService.searchItems).mockResolvedValue([item]);
+      throw new Error("Item already exists");
+    });
+    const prepared = await prepareBill("demo", 1, bill, choices);
+    expect(prepared.items.map((row) => row.item_ID)).toEqual([51, 51]);
+    await prepareBill("demo", 1, bill, choices);
+    expect(itemService.create).toHaveBeenCalledTimes(1);
+    vi.mocked(reportsService.searchItems).mockResolvedValue([]);
+    vi.mocked(itemService.create).mockImplementationOnce(async () => {
+      vi.mocked(reportsService.searchItems).mockResolvedValue([item, { ...item, item_ID: 52 }]);
+      throw new Error("Item already exists");
+    });
+    await expect(prepareBill("demo", 1, bill, choices)).rejects.toThrow(/uniquely match/);
+  });
+
   it("takes a catalog status from item search instead of the GetById default", () => {
     const detail = { id: 51, name: "Paper", isActive: false };
     expect(billItemRecord(51, detail, item)?.isActive).toBeUndefined();

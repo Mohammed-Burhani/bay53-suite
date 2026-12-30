@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import Image from "next/image";
-import { ArrowRight, Camera, FileUp, FolderOpen, Loader2, Save, ScanLine } from "lucide-react";
+import { ArrowRight, Camera, FileText, FileUp, FolderOpen, Loader2, Save, ScanLine } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -94,10 +94,17 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft, 
 }) {
   const [sessionId] = useState(() => auth.getSessionId() ?? "");
   const [draft, setDraft] = useState(initialDraft);
-  const [file, setFile] = useState(initialDraft?.file);
+  const [files, setFiles] = useState<File[]>(() => initialDraft ? [initialDraft.file, ...(initialDraft.additionalFiles ?? [])] : []);
+  const [pageIndex, setPageIndex] = useState(0);
+  const file = files[0];
+  const previewFile = files[pageIndex];
+  const replacePage = useRef(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [fromCamera, setFromCamera] = useState(initialDraft?.fromCamera ?? false);
-  const [preview, setPreview] = useState("");
+  const [previewUrls, setPreviewUrls] = useState<Map<File, string>>(() => new Map());
+  const preview = previewUrls.get(previewFile);
+  const activeTile = useRef<HTMLButtonElement>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   const [bill, setBill] = useState<Bill | undefined>(initialDraft?.bill);
   const [selectedParty, setSelectedParty] = useState<PartyRecord | undefined>(initialDraft?.selectedParty);
   const [selectedItems, setSelectedItems] = useState<BillItemSelections>(initialDraft?.selectedItems ?? {});
@@ -121,18 +128,20 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft, 
   const selectedPlace = placeChoice === undefined ? preferredPlace
     : places.find((place) => place.sp_ID === placeChoice)?.sp_ID ?? null;
   const missingPlace = !!review && (requiredPlace || placeChoice != null) && selectedPlace === null;
-  const posting = bill && review ? calculateBillPosting(bill, type, charges, chargeInputs, stockEffect) : undefined;
+  const posting = bill ? calculateBillPosting(bill, type, charges, chargeInputs, stockEffect) : undefined;
   const postingIssue = review && (!inventoryQuery.isSuccess && !inventoryQuery.isError ? "Loading ERP tax and stock settings…"
     : inventoryQuery.isError ? "Could not load ERP tax and stock settings."
     : posting?.issue);
 
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => {
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    setPreview(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
+    const urls = new Map(Array.from(new Set(files), (page) => [page, URL.createObjectURL(page)] as const));
+    setPreviewUrls(urls);
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, [files]);
+  useEffect(() => {
+    activeTile.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [files, pageIndex]);
 
   const startCamera = () => {
     if (busy) return;
@@ -141,24 +150,46 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft, 
     else nativeCamera.current?.click();
   };
 
-  const choose = (selected: FileList | File[] | null, photo = false) => {
-    if (!selected?.length || busy) return;
-    setCameraOpen(false);
+  const updatePages = (next: File[], index: number) => {
+    setFiles(next);
+    setPageIndex(Math.max(0, Math.min(index, next.length - 1)));
     setError("");
-    if (selected.length !== 1 || !billFormats.includes(selected[0].type) || (photo && !selected[0].type.startsWith("image/"))
-      || !selected[0].size || selected[0].size > maxBillBytes) {
-      setError(photo ? "Take one JPEG, PNG or WebP photo up to 10 MB." : "Choose one PDF, JPEG, PNG or WebP up to 10 MB.");
-      return;
-    }
-    setFromCamera(photo);
     setConfirmed(false);
-    setFile(selected[0]);
     setBill(undefined);
     setSelectedParty(undefined);
     setSelectedItems({});
     setReview(undefined);
     setChoices(undefined);
     setChargeInputs({});
+  };
+
+  const choose = (selected: FileList | File[] | null, photo = false, replacing = false) => {
+    if (!selected?.length || busy) return;
+    setCameraOpen(false);
+    const incoming = Array.from(selected);
+    const next = replacing ? [...files.slice(0, pageIndex), ...incoming, ...files.slice(pageIndex + 1)] : [...files, ...incoming];
+    if (incoming.some((page) => !page.size || !billFormats.includes(page.type) || (photo && !page.type.startsWith("image/")))) {
+      setError("Choose nonempty PDF, JPEG, PNG or WebP files.");
+      return;
+    }
+    if (next.reduce((sum, page) => sum + page.size, 0) > maxBillBytes) {
+      setError("Bill files must total 10 MB or less.");
+      return;
+    }
+    setFromCamera(photo);
+    updatePages(next, replacing ? pageIndex + incoming.length - 1 : next.length - 1);
+  };
+
+  const pickFiles = (replace = false) => {
+    replacePage.current = replace;
+    input.current?.click();
+  };
+
+  const movePage = (offset: number) => {
+    const target = pageIndex + offset;
+    const next = [...files];
+    [next[target], next[pageIndex]] = [next[pageIndex], next[target]];
+    updatePages(next, target);
   };
 
   const selectParty = async (row?: Ledger) => {
@@ -236,7 +267,7 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft, 
 
   function snapshot(source: File, key: string, id: string, revision: string): BillDraft {
     return {
-      id, scope: key, revision, updatedAt: Date.now(), file: source, fromCamera, bill, selectedParty, selectedItems,
+      id, scope: key, revision, updatedAt: Date.now(), file: source, additionalFiles: files.slice(1), fromCamera, bill, selectedParty, selectedItems,
       stockPlace: placeChoice ?? selectedPlace, review, choices, chargeInputs,
       companyConfirmed: differentCompany && confirmed, status: ready ? "ready" : "draft",
     };
@@ -276,9 +307,12 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft, 
         setBusy("Reading document");
         const actor = currentActor();
         if (!actor) throw new Error("Sign in again to read this bill.");
+        const pages = new FormData();
+        for (const page of files) pages.append("page", page);
         const response = await fetch("/api/bill-upload", {
-          method: "POST", body: file, signal: controller.signal,
-          headers: { Authorization: sessionId, [ACTOR_HEADER]: encodeURIComponent(JSON.stringify(actor)), "Content-Type": file.type },
+          method: "POST", body: files.length === 1 ? file : pages, signal: controller.signal,
+          headers: { Authorization: sessionId, [ACTOR_HEADER]: encodeURIComponent(JSON.stringify(actor)),
+            ...(files.length === 1 ? { "Content-Type": file.type } : {}) },
         });
         const result = await response.json().catch(() => null);
         if (!response.ok || !result) throw new Error(result?.error || "Could not read the file. Try a smaller document.");
@@ -343,13 +377,27 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft, 
   };
 
   return <DialogContent className={"[&>button]:size-8 [&>button]:flex [&>button]:items-center [&>button]:justify-center [&>button]:top-2 [&>button]:right-2 flex max-h-[94dvh] flex-col gap-0 overflow-hidden p-0 " + (cameraOpen ? "sm:max-w-2xl" : file ? "sm:max-w-5xl" : "sm:max-w-lg")}
-    showCloseButton={!busy} onInteractOutside={(event) => { if (file || cameraOpen) event.preventDefault(); }}>
+    showCloseButton={!busy} onInteractOutside={(event) => { if (file || cameraOpen) event.preventDefault(); }}
+    onDragOver={(event) => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = busy || cameraOpen ? "none" : "copy";
+      setDraggingFiles(!busy && !cameraOpen);
+    }}
+    onDragLeave={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDraggingFiles(false);
+    }}
+    onDrop={(event) => {
+      event.preventDefault();
+      setDraggingFiles(false);
+      if (!cameraOpen) choose(event.dataTransfer.files);
+    }}>
     <DialogHeader className="border-b px-5 py-4 pr-10 text-left">
       <DialogTitle>{cameraOpen ? "Scan bill" : review ? "Confirm ERP matches" : bill ? "Review bill details" : "Bill Upload"}</DialogTitle>
       <DialogDescription>{title} · {auth.getSession()?.company?.compName}</DialogDescription>
     </DialogHeader>
-    <input ref={input} className="hidden" type="file" accept={billFormats.join(",")} onChange={(event) => {
-      choose(event.currentTarget.files);
+    <input ref={input} className="hidden" type="file" multiple accept={billFormats.join(",")} onChange={(event) => {
+      choose(event.currentTarget.files, false, replacePage.current);
       event.currentTarget.value = "";
     }} />
     <input ref={nativeCamera} type="file" hidden accept="image/*" capture="environment" onChange={(event) => {
@@ -361,27 +409,52 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft, 
     : !file ? <div className="space-y-4 overflow-y-auto p-5">
       <Button type="button" className="h-11 w-full" onClick={startCamera}><Camera />Scan with camera</Button>
       <button type="button" className="flex w-full flex-col items-center gap-2 rounded-lg border-2 border-dashed border-primary/30 bg-primary/5 px-4 py-10 text-sm hover:border-primary focus-visible:outline-primary"
-        onClick={() => input.current?.click()} onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => { e.preventDefault(); choose(e.dataTransfer.files); }}>
+        onClick={() => pickFiles()}>
         <FileUp className="mb-2 size-8 text-primary" />
-        <span className="font-semibold">Choose a bill or drop it here</span>
-        <span className="text-xs text-muted-foreground">PDF, JPEG, PNG or WebP · Up to 10 MB</span>
+        <span className="font-semibold">Choose or drop all pages of one bill</span>
+        <span className="text-xs text-muted-foreground">PDF, JPEG, PNG or WebP · 10 MB total</span>
       </button>
       <p className="text-sm text-muted-foreground">Gemini reads one document at a time. Review the extracted details before creating any records.</p>
     </div> : <div ref={body} className={"min-h-0 overflow-y-auto lg:grid lg:overflow-hidden " + (bill ? "lg:grid-cols-[2fr_3fr]" : "")}>
-      <div className="flex min-h-0 min-w-0 flex-col bg-muted/50">
-        <div className="flex items-center gap-2 border-b px-4 py-2 text-sm">
-          <a className="min-w-0 flex-1 truncate underline underline-offset-4" href={preview} target="_blank" rel="noreferrer">{file.name}</a>
+      <div className="flex min-h-0 min-w-0 flex-col bg-muted/50 lg:overflow-y-auto">
+        <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2 text-sm">
+          <a className="min-w-0 flex-1 truncate underline underline-offset-4" href={preview} target="_blank" rel="noreferrer">{previewFile.name}</a>
           <Button type="button" variant="outline" size="sm" disabled={!!busy} onClick={startCamera}>
-            <Camera />{fromCamera ? "Retake" : "Scan"}
+            <Camera />Scan page
           </Button>
-          <Button type="button" variant="ghost" size="sm" disabled={!!busy} onClick={() => input.current?.click()}>Replace</Button>
+          <Button type="button" variant="ghost" size="sm" disabled={!!busy} onClick={() => pickFiles(true)}>Replace</Button>
         </div>
-        {preview && (file.type === "application/pdf"
-          ? <iframe title="Original bill" src={preview} className="h-[30dvh] w-full lg:h-[55dvh]" />
+        <div className="shrink-0 space-y-2 border-b px-4 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium" aria-live="polite">File {pageIndex + 1} of {files.length}</span>
+            <button type="button" disabled={!!busy} onClick={() => pickFiles()}
+              className={`inline-flex items-center gap-2 rounded-md border border-dashed px-3 py-2 text-xs font-medium disabled:opacity-50 ${draggingFiles ? "border-primary bg-primary/10" : "border-primary/50 hover:bg-primary/5"}`}>
+              <FileUp className="size-4" />{draggingFiles ? "Drop to add pages" : "Add pages or drop files here"}
+            </button>
+          </div>
+          <div role="group" aria-label="Uploaded bill files" className="flex gap-2 overflow-x-auto p-1">
+            {files.map((page, i) => <button type="button" key={i} ref={i === pageIndex ? activeTile : undefined}
+              aria-label={`Preview file ${i + 1}, ${page.name}`} aria-pressed={i === pageIndex} title={page.name}
+              onClick={() => setPageIndex(i)}
+              className={`flex w-36 shrink-0 items-center gap-2 rounded-md border p-1.5 text-left text-xs ${i === pageIndex ? "border-primary bg-primary/5 ring-1 ring-primary" : "bg-background hover:bg-muted"}`}>
+              {page.type === "application/pdf" || !previewUrls.get(page)
+                ? <FileText className="size-8 shrink-0 text-muted-foreground" />
+                : <Image unoptimized width={32} height={40} src={previewUrls.get(page)!} alt="" className="h-10 w-8 shrink-0 rounded object-contain" />}
+              <span className="min-w-0"><strong>{page.type === "application/pdf" ? "PDF" : "Page"} {i + 1}</strong><span className="block truncate">{page.name}</span></span>
+            </button>)}
+          </div>
+        </div>
+        {files.length > 1 && <div className="flex flex-wrap items-center gap-2 border-b px-4 py-1 text-sm">
+          <Button size="sm" variant="ghost" disabled={!!busy || !pageIndex} onClick={() => movePage(-1)}>Move earlier</Button>
+          <Button size="sm" variant="ghost" disabled={!!busy || pageIndex === files.length - 1} onClick={() => movePage(1)}>Move later</Button>
+          <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => updatePages(files.filter((_, i) => i !== pageIndex), pageIndex)}>Remove</Button>
+        </div>}
+        {bill && <p className="px-4 py-1 text-xs text-muted-foreground">Changing the source pages resets the extracted details.</p>}
+        {preview && (previewFile.type === "application/pdf"
+          ? <iframe title="Original bill" src={preview} className={`h-[30dvh] w-full shrink-0 lg:h-[55dvh] ${draggingFiles ? "pointer-events-none" : ""}`} />
           : <Image unoptimized width={900} height={1200} src={preview} alt="Original bill" className={`w-full object-contain p-3 lg:h-[55dvh] ${bill ? "h-[28dvh]" : "h-[52dvh]"}`} />)}
       </div>
-      {bill && <div ref={scroll} className="min-w-0 p-4 lg:max-h-[60dvh] lg:overflow-y-auto lg:border-l">
+      {bill && posting && <div ref={scroll} className="min-w-0 p-4 lg:max-h-[60dvh] lg:overflow-y-auto lg:border-l">
         <fieldset disabled={!!busy} className="min-w-0 space-y-4">
           <div className="space-y-1.5">
             <label htmlFor={placeId} className="text-xs font-medium">Stock place{requiredPlace ? " *" : ""}</label>
@@ -408,7 +481,7 @@ function UploadContent({ type, title, stockPlace, onSaved, setSaving, hasDraft, 
                 setInput={(id, charge) => setChargeInputs((inputs) => ({ ...inputs, [id]: charge }))} />
               <MatchReview review={review} bill={bill} type={type} choices={choices} change={setChoices} />
             </>
-            : <BillFields bill={bill} type={type} change={changeBill}
+            : <BillFields bill={bill} type={type} change={changeBill} posting={posting} chargesReady={inventoryQuery.isSuccess}
               selectedParty={selectedParty} selectParty={selectParty} selectedItems={selectedItems} selectItem={selectItem} />}
         </fieldset>
       </div>}

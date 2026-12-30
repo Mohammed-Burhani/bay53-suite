@@ -1,4 +1,4 @@
-import { billQuestion, type Bill } from "./bill";
+import { billGstinKey, billQuestion, type Bill } from "./bill";
 import { billParty, checkBillNumber, checkSession, prepareBill, resolveImportedInvoiceNumber,
   type BillItemSelections, type ImportChoices } from "./bill-import";
 import { calculateBillPosting, printedInvoiceNumber, uploadedInvoicePayload } from "./bill-posting";
@@ -12,7 +12,7 @@ export function billCompanyMismatch(type: number, bill: Bill) {
   const company = auth.getSession()?.company;
   const own = isPurchaseSide(type) ? bill.buyer : bill.seller;
   return !!(billParty(bill, type) && own.gstin && company?.gstNo
-    && own.gstin.toUpperCase() !== company.gstNo.toUpperCase());
+    && billGstinKey(own.gstin) !== billGstinKey(company.gstNo));
 }
 
 export function manualBillItems(items: BillItemSelections) {

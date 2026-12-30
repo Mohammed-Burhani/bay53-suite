@@ -3,12 +3,13 @@ import { reportsService } from "@/lib/api/reports.service";
 import { itemService } from "@/lib/api/item.service";
 import { ledgerService } from "@/lib/api/ledger.service";
 import { invoiceService } from "@/lib/api/invoice.service";
-import { buildItemPayload, EMPTY_ITEM_FORM, getItemId } from "@/lib/items/item-form";
+import { buildItemPayload, EMPTY_ITEM_FORM, extractCreatedId, getItemId } from "@/lib/items/item-form";
 import { buildLedgerPayload, EMPTY_LEDGER_FORM } from "@/lib/ledgers/ledger-form";
 import type { Group, Item, Ledger } from "@/lib/types/reports.types";
 import { defaultPartyGroup, groupFamily, isPurchaseSide } from "./quick-add";
-import { partyCandidate, productCandidate, productKey, sameBillUnit, suggestedId, type BillItemRecord, type PartyRecord } from "./bill-match";
-import { isBillGstin, type Bill, type BillLine, type BillParty } from "./bill";
+import { billItemNameKey, billSkuKey, canChooseBillItem, canCreateBillItem, partyCandidate, productCandidate, productKey, sameBillUnit, suggestedId, type BillItemRecord, type PartyRecord } from "./bill-match";
+import { billGstinKey, type Bill, type BillLine, type BillParty } from "./bill";
+import { getApiErrorMessage } from "@/lib/utils/api-error";
 
 export type ImportResult = { bill: Bill; ledger?: Ledger; items: BillItemRecord[]; sales: number; purchase: number; sessionId: string };
 export type BillItemSelections = Record<string, { item: BillItemRecord; manual?: boolean }>;
@@ -16,6 +17,7 @@ type SelectedItemIds = Record<string, number>;
 export type ImportChoices = {
   ledger: number | null;
   items: Record<string, number | null>;
+  confirmedItems?: Record<string, number>;
   sales: number;
   purchase: number;
   costing: number;
@@ -115,8 +117,9 @@ export function billItemRecord(id: number, detail: Record<string, unknown>, summ
   return {
     item_ID: id,
     name,
+    particular: String(detail.particular || summary?.particular || ""),
     item_CodeTxt: String(detail.item_CodeTxt || summary?.item_CodeTxt || ""),
-    hsnNo: String(detail.hsnNo || detail.tariff_No || summary?.hsnNo || ""),
+    hsnNo: String(detail.hsnNo || detail.hsnSacNo || detail.tariff_No || summary?.hsnNo || summary?.hsnSacNo || ""),
     std_Unit: String(detail.std_Unit || summary?.std_Unit || ""),
     vatPer: Number(detail.vatPer ?? summary?.vatPer ?? NaN),
     std_Sell_Rate: Number(detail.std_Sell_Rate ?? summary?.std_Sell_Rate ?? NaN),
@@ -131,21 +134,41 @@ export async function loadBillItem(sessionId: string, id: number, summary?: Bill
   checkSession(sessionId);
   const detail = await itemService.getById({ sessionId, id });
   checkSession(sessionId);
-  const record = detail && (getItemId(detail) || detail.name || detail.hsnNo || detail.tariff_No)
+  const record = detail && (getItemId(detail) || detail.name || detail.hsnNo || detail.hsnSacNo || detail.tariff_No)
     ? billItemRecord(id, detail, summary) : undefined;
   if (!record) throw new Error("Could not verify item #" + id + " in the ERP.");
   return record;
 }
 
-async function lookupItems(sessionId: string, line: BillLine, purchase: boolean) {
-  const found = new Map<number, Item>();
-  for (const name of new Set([line.name.trim(), line.sku.trim()].filter(Boolean))) {
-    const items = await reportsService.searchItems({
-      sessionId, name, pageSize: 0, pageNumber: 0, isSync: true, lastModifiedDate: "",
-    });
-    for (const item of items) {
-      if (item.item_ID > 0 && productCandidate(line, item, purchase)) found.set(item.item_ID, item);
+// Item/Search filters on name only. Index its results once per review so an SKU can
+// identify a product even when the printed name differs from the directory.
+async function loadBillCatalog(sessionId: string, name = "") {
+  checkSession(sessionId);
+  const items = await reportsService.searchItems({
+    sessionId, name, pageSize: 0, pageNumber: 0, isSync: true, lastModifiedDate: "",
+  });
+  checkSession(sessionId);
+  const index = new Map<string, Item[]>();
+  for (const item of items) {
+    if (!(item.item_ID > 0)) continue;
+    const keys = ["name:" + billItemNameKey(item.name)];
+    if (item.particular) keys.push("name:" + billItemNameKey(item.particular));
+    if (billSkuKey(item.item_CodeTxt)) keys.push("sku:" + billSkuKey(item.item_CodeTxt));
+    for (const key of new Set(keys)) {
+      const group = index.get(key) ?? [];
+      group.push(item);
+      index.set(key, group);
     }
+  }
+  return index;
+}
+
+async function lookupItems(sessionId: string, line: BillLine, purchase: boolean, catalog: Map<string, Item[]>) {
+  // Some installations return nothing for an empty search term.
+  if (!catalog.size && line.name.trim()) catalog = await loadBillCatalog(sessionId, line.name.trim());
+  const found = new Map<number, Item>();
+  for (const key of ["sku:" + billSkuKey(line.sku), "name:" + billItemNameKey(line.name)]) {
+    for (const item of catalog.get(key) ?? []) found.set(item.item_ID, item);
   }
   const results = [];
   for (const item of found.values()) {
@@ -162,13 +185,14 @@ async function lookupBillProducts(
 ) {
   const products = [];
   const unique = Array.from(new Map(lines.map((line) => [productKey(line), line])));
+  const catalog = unique.some(([key]) => !selectedItems[key]) ? await loadBillCatalog(sessionId) : new Map<string, Item[]>();
   // Bound concurrent ERP requests for multi-page bills.
   for (let start = 0; start < unique.length; start += 4) {
     signal?.throwIfAborted();
     checkSession(sessionId);
     const batch = await Promise.all(unique.slice(start, start + 4).map(async ([key, line]) => {
       const id = selectedItems[key];
-      if (!id) return { key, line, candidates: await lookupItems(sessionId, line, useCost) };
+      if (!id) return { key, line, candidates: await lookupItems(sessionId, line, useCost, catalog) };
 
       const item = await loadBillItem(sessionId, id);
       if (!sameBillUnit(line.unit, item.std_Unit)) {
@@ -206,17 +230,17 @@ function loadLedgerDirectory(sessionId: string) {
 }
 
 export async function findDefaultBillParty(sessionId: string, type: number, bill: Bill) {
-  const gstin = billParty(bill, type)?.gstin.trim().toUpperCase();
-  if (!gstin || !isBillGstin(gstin)) return undefined;
+  const gstin = billGstinKey(billParty(bill, type)?.gstin);
+  if (!gstin) return undefined;
 
   checkSession(sessionId);
   const [groups, ledgers] = await loadLedgerDirectory(sessionId);
   const matches = billPartyLedgers(ledgers, groups, isPurchaseSide(type))
-    .filter((row) => row.gstNo?.trim().toUpperCase() === gstin);
+    .filter((row) => billGstinKey(row.gstNo) === gstin);
   if (matches.length !== 1 || matches[0].lock_Freeze) return undefined;
 
   const ledger = await loadBillPartyLedger(sessionId, matches[0]);
-  if (ledger.lock_Freeze || ledger.gstNo?.trim().toUpperCase() !== gstin) return undefined;
+  if (ledger.lock_Freeze || billGstinKey(ledger.gstNo) !== gstin) return undefined;
   return ledger;
 }
 
@@ -233,13 +257,17 @@ export async function reviewBill(
   if (selectedLedgerId && !selected) throw new Error("The selected party is unavailable. Choose another ledger.");
   const selectedParty = selected && await loadBillPartyLedger(sessionId, selected);
   if (selectedParty?.lock_Freeze) throw new Error("The selected ledger is locked. Choose another ledger.");
+  const gstin = billGstinKey(party?.gstin);
+  if (selectedParty && gstin && gstin !== billGstinKey(selectedParty.gstNo)) {
+    throw new Error("The selected ledger’s GSTIN differs from the bill. Check the GSTIN or choose another ledger.");
+  }
   const parties = selectedParty ? [{ record: selectedParty, exact: true, differences: [] }]
     : party ? await lookupParties(sessionId, party, eligible) : [];
-  const ledger = suggestedId(parties, (row) => row.ledger_id);
-  if (party?.gstin && ledger === 0) {
-    const gstin = party.gstin.trim().toUpperCase();
-    const owner = ledgers.find((row) => row.gstNo?.trim().toUpperCase() === gstin)
-      ?? parties.find(({ record }) => record.gstNo?.trim().toUpperCase() === gstin)?.record;
+  const ledger = !selectedParty && !gstin && parties.length > 1 && parties.some((row) => row.exact)
+    ? null : suggestedId(parties, (row) => row.ledger_id);
+  if (gstin && ledger === 0) {
+    const owner = ledgers.find((row) => billGstinKey(row.gstNo) === gstin)
+      ?? parties.find(({ record }) => billGstinKey(record.gstNo) === gstin)?.record;
     if (owner) {
       throw new Error("This GSTIN belongs to " + owner.name + " (#" + owner.ledger_id
         + "). Choose the correct existing ledger above or verify the GSTIN for a new party.");
@@ -253,7 +281,9 @@ export async function reviewBill(
   const products = await lookupBillProducts(sessionId, bill.lines, supplier || !party, selectedItems);
   const items: ImportChoices["items"] = {};
   for (const product of products) {
-    items[product.key] = suggestedId(product.candidates, (row) => row.item_ID);
+    const suggested = suggestedId(product.candidates, (row) => row.item_ID);
+    // A near match needs a decision before attempting a duplicate Item/Create.
+    items[product.key] = suggested === 0 && product.candidates.length ? null : suggested;
   }
   const accounts = (pattern: RegExp) => {
     const ids = groups.filter((group) => pattern.test(group.name)).flatMap((group) => groupFamily(groups, group).map((g) => g.id));
@@ -293,11 +323,15 @@ export async function prepareBill(
     throw new Error("Complete the new party’s group and city.");
   }
   const resolved = new Map<string, BillItemRecord>();
-  for (const { key, candidates } of review.products) {
-    const id = reuseExactMatches && choices.items[key] === 0 ? review.choices.items[key] : choices.items[key];
-    const selected = candidates.find((match) => match.exact && match.record.item_ID === id);
+  for (const { key, line, candidates } of review.products) {
+    const id = choices.items[key] === 0 && review.choices.items[key] ? review.choices.items[key] : choices.items[key];
+    const selected = candidates.find((match) => match.record.item_ID === id
+      && (match.exact || (choices.confirmedItems?.[key] === id && canChooseBillItem(match))));
     if (selected) resolved.set(key, selected.record);
-    else if (id !== 0 || review.choices.items[key] !== 0) throw new Error("The item matches changed. Check matches again.");
+    else if (id !== 0 || !canCreateBillItem(line, candidates)
+      || (candidates.length && choices.confirmedItems?.[key] !== 0)) {
+      throw new Error("The item matches changed. Check matches again.");
+    }
   }
   if (review.products.length > resolved.size && (
     !review.sales.some((account) => account.ledger_id === choices.sales)
@@ -309,13 +343,14 @@ export async function prepareBill(
   if (supplier && choices.ledger !== review.choices.ledger) await checkBillNumber(sessionId, type, bill.number, ledger?.ledger_id);
   if (party && !ledger) {
     checkSession(sessionId);
+    const gstin = billGstinKey(party.gstin);
     await ledgerService.create({
       ...buildLedgerPayload({
         ...EMPTY_LEDGER_FORM, name: party.name, address: party.address, city: party.city,
         // Ledger/Create requires an area. Use the known billing city if no area was given.
         area: party.area.trim() || party.city.trim(),
-        pinCode: party.pin, gstNo: party.gstin, panNo: party.gstin.slice(2, 12), group_ID: choices.group,
-        state: Number(party.gstin.slice(0, 2)) || 0, partyType: supplier ? 2 : 1,
+        pinCode: party.pin, gstNo: gstin, panNo: /^\d{2}[A-Z]{5}\d{4}[A-Z]/.test(gstin) ? gstin.slice(2, 12) : "", group_ID: choices.group,
+        state: /^\d{2}/.test(gstin) ? Number(gstin.slice(0, 2)) : 0, partyType: supplier ? 2 : 1,
         gstType: bill.supply === "inter" ? 1 : 0, creditDays: bill.dueDays,
       }, null), sessionId,
     });
@@ -328,7 +363,7 @@ export async function prepareBill(
   for (const { key, line } of review.products) {
     if (resolved.has(key)) continue;
     checkSession(sessionId);
-    await itemService.create({
+    const payload = {
       ...buildItemPayload({
         ...EMPTY_ITEM_FORM, name: line.name, description: line.description || line.name,
         item_CodeTxt: line.sku, hsnNo: line.hsn,
@@ -336,10 +371,26 @@ export async function prepareBill(
         last_Purchaserate: useCost ? line.rate : "0", costing_On: choices.costing,
         salesAccountLedgerID: choices.sales, purchaseAccountLedgerID: choices.purchase,
       }, null), sessionId,
-    });
-    const matches = await lookupItems(sessionId, line, useCost);
+    };
+    let response: unknown;
+    try {
+      response = await itemService.create(payload);
+    } catch (cause) {
+      if (!/already\s+exists?|duplicate|already\s+(?:used|registered)/i.test(getApiErrorMessage(cause))) throw cause;
+      // A concurrent upload may have inserted the item since the last catalog read.
+    }
+    const createdId = extractCreatedId(response);
+    if (createdId && Number.isSafeInteger(createdId)) {
+      const created = await loadBillItem(sessionId, createdId);
+      if (productCandidate(line, created, useCost)?.exact) {
+        resolved.set(key, created);
+        continue;
+      }
+    }
+    const matches = await lookupItems(sessionId, line, useCost, await loadBillCatalog(sessionId));
     const exact = matches.filter((candidate) => candidate.exact);
-    if (exact.length !== 1) throw new Error("Verify " + line.name + " in Item Master before continuing.");
+    if (exact.length !== 1) throw new Error("Could not uniquely match " + line.name
+      + ". Choose the existing item by ID or check its SKU, unit, tax and price before retrying.");
     resolved.set(key, exact[0].record);
   }
   checkSession(sessionId);

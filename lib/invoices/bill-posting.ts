@@ -3,7 +3,7 @@ import type { InvoiceCreatePayload } from "@/lib/types/invoice.types";
 import type { ExtraCharge } from "@/lib/types/master.types";
 import type { Bill } from "./bill";
 import type { ImportResult } from "./bill-import";
-import { computeCharges, INVOICE_AMOUNT_PRECISION, round2, type ChargeInput } from "./extra-charges";
+import { computeCharges, gstKindOf, INVOICE_AMOUNT_PRECISION, round2, type ChargeInput } from "./extra-charges";
 import { applyAmounts, emptyLineItem, invoiceExtraCharges, invoiceItemDetails } from "./invoice-payload";
 import { isPurchaseSide } from "./quick-add";
 
@@ -20,6 +20,32 @@ export function billStockSettings(type: number, configuredEffect?: number) {
     || (type === 15 && (configuredEffect === 1 || configuredEffect === -1))
     ? configuredEffect : undefined;
   return { movement, fixedEffect, perLine: type === 15 && configuredEffect === 0 };
+}
+
+export function isDeliveryCharge(charge: ExtraCharge) {
+  return /\b(delivery|freight|shipping|transport(?:ation)?|courier|carriage)\b/i.test(charge.name);
+}
+
+function resolveDelivery(bill: Bill, charges: ExtraCharge[], inputs: Record<number, ChargeInput>) {
+  const amount = Number(bill.deliveryAmount || 0);
+  const choices = charges.filter((charge) => !charge.percentBased && charge.isPositiveEffect !== false && !gstKindOf(charge));
+  const matches = choices.filter(isDeliveryCharge);
+  const master = bill.deliveryChargeId != null ? choices.find((charge) => charge.extraCharges_ID === bill.deliveryChargeId)
+    : matches.length === 1 ? matches[0] : undefined;
+  let issue = "";
+  if (amount === 0) return { inputs, choices, master: undefined, issue };
+  if (!Number.isFinite(amount) || amount < 0 || round2(amount) !== amount) {
+    issue = "Check the delivery amount. Enter a positive amount with up to two decimal places.";
+  } else if (!master) {
+    issue = choices.length ? "Choose the ERP extra charge for delivery." : "Configure a fixed delivery charge in ERP Extra Charges.";
+  } else if (charges.some((charge) => inputs[charge.extraCharges_ID]?.enabled &&
+    (isDeliveryCharge(charge) || charge.extraCharges_ID === master.extraCharges_ID))) {
+    issue = "Delivery is also in Extra charges. Remove the duplicate or clear the delivery amount.";
+  }
+  if (issue || !master) return { inputs, choices, master, issue };
+  return { choices, master, issue, inputs: {
+    ...inputs, [master.extraCharges_ID]: { enabled: true, amount, percent: 0 },
+  } };
 }
 
 export function calculateBillPosting(bill: Bill, type: number, charges: ExtraCharge[],
@@ -43,25 +69,36 @@ export function calculateBillPosting(bill: Bill, type: number, charges: ExtraCha
     interState,
   }), { taxable: 0, cgst: 0, sgst: 0, igst: 0, interState });
   items.taxable = round2(items.taxable);
-  const unrounded = computeCharges(charges, chargeInputs, items, false);
+  const inputs = { ...chargeInputs };
+  const uploadCharges = charges.map((charge) => {
+    if (gstKindOf(charge)) return charge;
+    const input = inputs[charge.extraCharges_ID];
+    // Earlier drafts stored a percentage of the item subtotal.
+    if (charge.percentBased && input?.percent) {
+      inputs[charge.extraCharges_ID] = { ...input, percent: 0, amount: round2(items.taxable * input.percent / 100) };
+    }
+    return { ...charge, percentBased: false, taxPercent: 0, vatEffect: false };
+  });
+  const delivery = resolveDelivery(stock.movement ? { ...bill, deliveryAmount: "" } : bill, uploadCharges, inputs);
+  const unrounded = computeCharges(uploadCharges, delivery.inputs, items, false);
   const printed = bill.total.trim() ? Number(bill.total) : null;
   const roundOff = printed !== null && printed === Math.round(unrounded.grandTotal);
-  const totals = roundOff ? computeCharges(charges, chargeInputs, items, true) : unrounded;
-  let issue = "";
+  const totals = roundOff ? computeCharges(uploadCharges, delivery.inputs, items, true) : unrounded;
+  let issue = delivery.issue;
   if (stock.movement && stock.fixedEffect === undefined && !stock.perLine) {
     issue = "The ERP could not provide the stock movement direction for this document.";
   } else if (stock.perLine && lines.some((line) => !line.stockDirection)) {
     issue = "Choose whether to add or remove stock for every item.";
   } else if (totals.missingGst.length > 0) {
     issue = "Configure " + totals.missingGst.join(", ").toUpperCase() + " in ERP Extra Charges.";
-  } else if (!Number.isFinite(totals.grandTotal) || (printed !== null && printed !== totals.grandTotal)) {
+  } else if (!issue && (!Number.isFinite(totals.grandTotal) || (printed !== null && printed !== totals.grandTotal))) {
     issue = "Reconcile the calculated total with the printed bill before creating it.";
   }
   const payment = type === 2 ? "Cash" : paymentModes.includes(bill.payment) ? bill.payment : "";
   if (!issue && !payment && getActiveRules(type).some((rule) => rule.id === "recBy")) {
     issue = "Choose a payment method.";
   }
-  return { lines, totals, itemSubtotal: items.taxable, printed, roundOff, fixedEffect: stock.fixedEffect, perLine: stock.perLine, payment, issue };
+  return { lines, totals, delivery, movement: stock.movement, itemSubtotal: items.taxable, printed, roundOff, fixedEffect: stock.fixedEffect, perLine: stock.perLine, payment, issue };
 }
 
 export function uploadedInvoicePayload(

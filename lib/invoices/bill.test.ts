@@ -8,6 +8,9 @@ const line = { ...emptyLine, name: "TINNER", hsn: "3814", quantity: "20", unit: 
 const bill = { ...emptyHeader, buyer: party, seller: emptyParty, lines: [line], date: "2023-03-22", number: "TC/6830", supply: "intra" };
 
 describe("bill review", () => {
+  it.each(["33AAACJ9630N1Z", "33ABC", ""])("allows a printed GSTIN of '%s' for review", (gstin) => {
+    expect(billQuestion(bill, { ...party, gstin })).toBe("");
+  });
   it("checks the sample math and keeps price separate from discount", () => {
     expect(billQuestion(bill, party)).toBe("");
     expect(billTotal([line], false)).toBe(2714);

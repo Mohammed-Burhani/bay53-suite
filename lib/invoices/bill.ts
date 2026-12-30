@@ -7,12 +7,12 @@ export const emptyParty = { name: "", gstin: "", address: "", area: "", city: ""
 export const emptyLine = { name: "", description: "", sku: "", hsn: "", unit: "", quantity: "", rate: "", gst: "", discount: "", stockDirection: "" };
 export const emptyHeader = {
   number: "", date: "", orderNumber: "", orderDate: "", payment: "", dueDays: "",
-  shipTo: "", shipAddress: "", supply: "", total: "", notes: "", question: "",
+  shipTo: "", shipAddress: "", supply: "", total: "", deliveryAmount: "", notes: "", question: "",
 };
 
 export type BillParty = typeof emptyParty;
 export type BillLine = typeof emptyLine;
-export type Bill = typeof emptyHeader & { buyer: BillParty; seller: BillParty; lines: BillLine[] };
+export type Bill = typeof emptyHeader & { buyer: BillParty; seller: BillParty; lines: BillLine[]; deliveryChargeId?: number };
 
 function readFields<T extends Record<string, string>>(template: T, value: unknown): T {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid bill fields");
@@ -50,8 +50,8 @@ function validDate(value: string) {
     && new Date(value).toISOString().slice(0, 10) === value;
 }
 
-export function isBillGstin(value: string) {
-  return /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/i.test(value);
+export function billGstinKey(value?: string | null) {
+  return (value ?? "").normalize("NFKC").toUpperCase().replace(/\s+/g, "");
 }
 
 export function billQuestion(bill: Bill, party: BillParty | null, hasSelectedParty = false) {
@@ -60,9 +60,6 @@ export function billQuestion(bill: Bill, party: BillParty | null, hasSelectedPar
   if (bill.orderDate && !validDate(bill.orderDate)) return "What is the correct order date?";
   if (!hasSelectedParty && party && !party.name.trim()) return "Which party is this document for?";
   if (!hasSelectedParty && party && !party.address.trim()) return "What is the billing address for this party?";
-  if (!hasSelectedParty && party?.gstin && !isBillGstin(party.gstin)) {
-    return "Please check the party’s 15-character GSTIN.";
-  }
   if (bill.dueDays && !/^\d{1,4}$/.test(bill.dueDays)) return "How many days of credit are allowed?";
   if (bill.total && !/^\d+(\.\d{1,2})?$/.test(bill.total)) return "What is the printed total?";
   if (!bill.lines.length) return "Add at least one item.";
