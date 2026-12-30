@@ -38,7 +38,12 @@ export default function POSAccess({ children }: { children: ReactNode }) {
       <div className="space-y-4 p-6" aria-live="polite">
         <p>{!account ? "Sign in again to enable POS access." : error?.message || "Setting up POS access…"}</p>
         {!account && <Button asChild><Link href="/login">Sign in</Link></Button>}
-        {error && <Button onClick={() => void refetch()} disabled={isFetching}>Retry</Button>}
+        {error && (
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => void refetch()} disabled={isFetching}>Retry</Button>
+            <Button asChild variant="outline"><Link href="/erp/dashboard">Back to ERP</Link></Button>
+          </div>
+        )}
       </div>
     );
   }

@@ -24,7 +24,7 @@ const validOrganizationKey = (value: unknown) =>
   typeof value === "string" && /^(company|ledger|user):\S{1,190}$/.test(value);
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
-/** "valid" / "invalid" mirror the ERP's answer; "unknown" means it could not be reached. */
+/** Accept a session only when the ERP explicitly confirms it. */
 async function checkErpSession(userId: number, sessionId: string): Promise<"valid" | "invalid" | "unknown"> {
   try {
     const response = await fetch(`${erpApiBaseUrl}/Auth/CheckSession`, {
@@ -33,17 +33,21 @@ async function checkErpSession(userId: number, sessionId: string): Promise<"vali
       body: JSON.stringify({ id: userId, sessionId }),
       signal: AbortSignal.timeout(5000),
     });
-    const text = await response.text();
-    if (text === "Invalid Session or Session Expired" || [400, 401, 403].includes(response.status)) return "invalid";
-    if (!response.ok) return "unknown";
+    const text = (await response.text()).trim();
     let message: unknown = text;
     try {
-      message = (JSON.parse(text) as { message?: unknown }).message;
+      const body = JSON.parse(text) as string | { message?: unknown } | null;
+      message = typeof body === "string" ? body : body?.message;
     } catch {
       // plain-text answer
     }
-    return message === "Session is valid" ? "valid" : "invalid";
+    const result = typeof message === "string" ? message.trim().toLowerCase() : "";
+    if (result === "invalid session or session expired" || result === "invalid session id") return "invalid";
+    if (response.ok && result === "session is valid") return "valid";
+    console.warn("Unexpected ERP session check response", response.status);
+    return "unknown";
   } catch {
+    console.warn("Could not reach the ERP session check endpoint");
     return "unknown";
   }
 }
@@ -62,7 +66,7 @@ Deno.serve(async (request) => {
 
   const erpSession = await checkErpSession(identity.userId, identity.sessionId);
   if (erpSession === "invalid") return reply({ error: "Invalid or expired ERP session" }, 401);
-  if (erpSession === "unknown") return reply({ error: "POS provisioning is unavailable" }, 503);
+  if (erpSession === "unknown") return reply({ error: "Could not verify the session with the ERP API" }, 503);
 
   const token = hex(crypto.getRandomValues(new Uint8Array(32)));
   const tokenHash = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(token))));

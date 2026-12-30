@@ -9,6 +9,16 @@ interface POSSession {
   expiresAt: string;
 }
 
+const provisionErrors = new Map([
+  ["Invalid ERP identity", "POS could not use the account details from ERP."],
+  ["Invalid or expired ERP session", "POS could not verify your session with the ERP server."],
+  ["POS access is disabled for this organization or user", "POS access is disabled for this organization or user."],
+  ["Could not verify the session with the ERP API", "POS could not verify your session with the ERP server. Try again shortly."],
+  ["Missing authorization header", "The POS service rejected the request at the Supabase gateway."],
+  ["Invalid JWT", "The POS service rejected the request at the Supabase gateway."],
+  ["Requested function was not found", "The POS provisioning function is unavailable on this Supabase project."],
+]);
+
 let current: {
   erpSessionId: string;
   request: Promise<POSSession>;
@@ -61,19 +71,20 @@ export async function preparePOSSession(session: AuthSession | null = auth.getSe
         userName,
       }),
       signal: AbortSignal.timeout(15000),
-    }).then(async (response) => {
-      if (response.status === 401) {
-        // Same handling as the ERP API client: an expired ERP session ends the login.
-        auth.clearSession();
-        if (typeof window !== "undefined") window.location.href = "/login";
-        throw new Error("Your ERP session has expired. Sign in again to open POS.");
+    }).catch((error: unknown) => {
+      if (error instanceof Error && error.name === "TimeoutError") {
+        throw new Error("POS provisioning timed out. Try again shortly.");
       }
-      if (response.status === 403) throw new Error("POS access is disabled for this organization or user.");
-      if (!response.ok) throw new Error("POS provisioning is unavailable. Try again shortly.");
-      const data = await response.json();
-      entry.expiresAt = Date.parse(data.expiresAt) - 15_000;
-      if (!data.tenantId || !data.token || !(entry.expiresAt > Date.now())) {
-        throw new Error("Could not establish a POS session");
+      throw new Error("Could not reach the POS provisioning service. Try again shortly.");
+    }).then(async (response) => {
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        const detail = provisionErrors.get(data?.error ?? data?.message) ?? "Try again shortly.";
+        throw new Error(`POS provisioning failed (HTTP ${response.status}). ${detail}`);
+      }
+      entry.expiresAt = Date.parse(data?.expiresAt) - 15_000;
+      if (!data?.tenantId || !data.token || !(entry.expiresAt > Date.now())) {
+        throw new Error("The POS service returned an invalid session. Try again shortly.");
       }
       return data as POSSession;
     }).catch((error: unknown) => {

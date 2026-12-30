@@ -32,6 +32,10 @@ Set `GEMINI_API_KEY` in the server environment. The reader uses `gemini-3.1-flas
 
 Opening Stock and Absolute Stock are list-only pages. Upload is available for stock in, stock out and stock adjustments. Select the movement direction in the form when required.
 
+## POS session provisioning
+
+Set `ERP_API_BASE_URL` in the POS Supabase project's Edge Function secrets to the same ERP API base URL used by the app's `NEXT_PUBLIC_API_BASE_URL`. The `pos-provision` function checks `/Auth/CheckSession` against that ERP server before issuing POS access. If POS reports that it could not verify the session, check the ERP URL and the `pos-provision` function logs.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

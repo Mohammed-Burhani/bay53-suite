@@ -42,10 +42,11 @@ import {
 } from "lucide-react";
 import { format } from "date-fns";
 import { formatCurrency } from "@/lib/store";
-import { ContextMenu, ContextMenuItem } from "@/components/ui/context-menu";
+import type { ContextMenuItem } from "@/components/ui/context-menu";
 import { useRouter } from "next/navigation";
 import { TablePagination, usePagination } from "@/components/ui/table-pagination";
 import { ModuleAIAssistant } from "@/components/ModuleAIAssistant";
+import { InvoiceActionsMenu } from "@/components/invoices/InvoiceActionsMenu";
 import { InvoicePreviewDialog } from "@/components/invoices/InvoicePreviewDialog";
 import { BillUpload } from "@/components/invoice/BillUpload";
 import { useInvoiceSearch, useInvoiceDelete } from "@/lib/hooks/useInvoices";
@@ -88,7 +89,7 @@ interface InvoiceListTableProps {
   showInvoiceTypeFilter?: boolean; // Whether to show the invoice type dropdown
   icon?: React.ElementType;
   iconColor?: string;
-  hideActions?: boolean; // When true, hides Duplicate/Convert/Cancel context menu actions (Edit & Delete stay)
+  hideActions?: boolean; // When true, hides Duplicate/Convert/Cancel menu actions (Edit & Delete stay)
   /** Route to the create form for this invoice type. Omit to hide the "New" button (e.g. an "all types" list). */
   createUrl?: string;
 }
@@ -704,7 +705,7 @@ export function InvoiceListTable({
     }
   };
 
-  const getInvoiceContextMenu = (invoice: InvoiceSearchItem): ContextMenuItem[] => {
+  const getInvoiceActions = (invoice: InvoiceSearchItem): ContextMenuItem[] => {
     const items: ContextMenuItem[] = [
       {
         label: "View Invoice",
@@ -1090,8 +1091,7 @@ export function InvoiceListTable({
                 </TableHeader>
                 <TableBody>
                   {paginatedInvoices.map((invoice) => (
-                    <ContextMenu key={invoice.invCode} items={getInvoiceContextMenu(invoice)}>
-                      <TableRow className="hover:bg-muted/50 cursor-context-menu">
+                      <TableRow key={invoice.invCode} className="hover:bg-muted/50">
                         <TableCell className="font-mono text-sm">
                           <div className="flex flex-col">
                             <span>{invoice.bill_No || "-"}</span>
@@ -1191,10 +1191,13 @@ export function InvoiceListTable({
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
+                            <InvoiceActionsMenu
+                              billNumber={invoice.bill_No || invoice.invCode}
+                              items={getInvoiceActions(invoice)}
+                            />
                           </div>
                         </TableCell>
                       </TableRow>
-                    </ContextMenu>
                   ))}
                 </TableBody>
               </Table>
